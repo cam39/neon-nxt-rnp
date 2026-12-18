@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Neon NxT RNP" />
+  <meta name="theme-color" content="#2f54eb" />
+  <title>Neon™ NxT CRISPR RNP 工作台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%236d28d9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M16 49C16 32 16 20 18 15C22 15 39 49 44 49C47 49 47 32 47 15' fill='none' stroke='%23fff' stroke-width='4.2' stroke-linecap='round'/%3E%3Cpath d='M21 49C21 35 21 24 23 19C28 19 35 45 40 45C42 45 42 30 42 15' fill='none' stroke='%2393c5fd' stroke-width='2.5' stroke-linecap='round' stroke-dasharray='3.5 2.5'/%3E%3Cg stroke='%23fde047' stroke-width='2.3' stroke-linecap='round' fill='none'%3E%3Cline x1='45' y1='17' x2='31' y2='31'/%3E%3Cline x1='52' y1='24' x2='34' y2='29'/%3E%3Ccircle cx='49' cy='14' r='3.1'/%3E%3Ccircle cx='54' cy='22' r='3.1'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%236d28d9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M16 49C16 32 16 20 18 15C22 15 39 49 44 49C47 49 47 32 47 15' fill='none' stroke='%23fff' stroke-width='4.2' stroke-linecap='round'/%3E%3Cpath d='M21 49C21 35 21 24 23 19C28 19 35 45 40 45C42 45 42 30 42 15' fill='none' stroke='%2393c5fd' stroke-width='2.5' stroke-linecap='round' stroke-dasharray='3.5 2.5'/%3E%3Cg stroke='%23fde047' stroke-width='2.3' stroke-linecap='round' fill='none'%3E%3Cline x1='45' y1='17' x2='31' y2='31'/%3E%3Cline x1='52' y1='24' x2='34' y2='29'/%3E%3Ccircle cx='49' cy='14' r='3.1'/%3E%3Ccircle cx='54' cy='22' r='3.1'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="35" height="35" xmlns="http://www.w3.org/2000/svg">
+            <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#6d28d9"/></linearGradient></defs>
+            <rect width="64" height="64" rx="16" fill="url(#lg)"/>
+            <path d="M16 49C16 32 16 20 18 15C22 15 39 49 44 49C47 49 47 32 47 15" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round"/>
+            <path d="M21 49C21 35 21 24 23 19C28 19 35 45 40 45C42 45 42 30 42 15" fill="none" stroke="#93c5fd" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="3.5 2.5"/>
+            <line x1="24" y1="26" x2="33" y2="29" stroke="#e0e7ff" stroke-width="2" stroke-linecap="round"/>
+            <line x1="29" y1="36" x2="38" y2="39" stroke="#e0e7ff" stroke-width="2" stroke-linecap="round"/>
+            <g stroke="#fde047" stroke-width="2.3" stroke-linecap="round" fill="none"><line x1="45" y1="17" x2="31" y2="31"/><line x1="52" y1="24" x2="34" y2="29"/><circle cx="49" cy="14" r="3.1"/><circle cx="54" cy="22" r="3.1"/></g>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Neon™ NxT</div>
+          <div class="brand-sub">CRISPR RNP WORKBENCH</div>
+        </div>
+      </div>
+
+      <nav class="stepper" id="stepperNav">
+        <button class="step-tab active" data-step="1"><span class="step-num">1</span><span class="step-label">样本</span></button>
+        <span class="step-arrow">›</span>
+        <button class="step-tab" data-step="2"><span class="step-num">2</span><span class="step-label">计算</span></button>
+        <span class="step-arrow">›</span>
+        <button class="step-tab" data-step="3"><span class="step-num">3</span><span class="step-label">孔板</span></button>
+        <span class="step-arrow">›</span>
+        <button class="step-tab" data-step="4"><span class="step-num">4</span><span class="step-label">Protocol</span></button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="project-switcher" title="切换或管理本地多套实验方案">
+          <select id="projectSelect" class="project-select"></select>
+          <button class="icon-btn" id="btnProjectMenu" title="新建 / 复制 / 删除方案">＋</button>
+        </div>
+        <div class="history-btns">
+          <button class="icon-btn" id="btnUndo" title="撤销上一步 (⌘Z)" disabled>↩</button>
+          <button class="icon-btn" id="btnRedo" title="前进 / 重做 (⇧⌘Z)" disabled>↪</button>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnOpenReagentLib">试剂库</button>
+        <button class="btn btn-ghost btn-sm" id="btnOpenCellLib">细胞库</button>
+        <button class="icon-btn" id="btnThemeToggle" title="切换暗色护眼模式">☾</button>
+        <button class="btn btn-primary btn-sm" id="btnQuickExport">导出</button>
+      </div>
+    </div>
+  </header>
+
+  <aside id="protoToc" class="proto-toc no-print hidden"></aside>
+  <button id="tocMobileFab" class="toc-mobile-fab no-print hidden">📑 目录</button>
+
+  <main class="container">
+    <section class="hero no-print">
+      <div class="hero-left">
+        <div class="hero-kicker">Invitrogen™ Neon™ NxT 单通道 · CRISPR RNP (KO / KI)</div>
+        <div class="hero-title-row">
+          <input type="text" id="projectNameInput" class="project-name-input" />
+          <span class="edit-hint">✎ 可改名</span>
+        </div>
+        <div class="hero-summary" id="heroSummary"></div>
+      </div>
+      <div class="hero-actions">
+        <button class="btn btn-ghost btn-sm" id="btnOpenFeedback">💬 意见反馈</button>
+        <button class="btn btn-ghost btn-sm" id="btnOpenData" title="将全部细胞库、试剂库与方案导出为 .json 或跨设备还原">导入 / 备份</button>
+        <button class="btn btn-ghost btn-sm" id="btnResetDemo">恢复示例</button>
+      </div>
+    </section>
+
+    <div id="warningBanner" class="warning-strip no-print"></div>
+
+    <!-- 打印专用每页安全页边距框架（屏幕上透明无感，打印时自动撑出每页上下页边距并隐藏浏览器自带网址） -->
+    <table class="print-frame">
+      <thead class="print-spacer-head"><tr><td><div class="print-top-pad"></div></td></tr></thead>
+      <tbody><tr><td>
+        <div id="stepContent"></div>
+        <div id="printKeySummaryMount" class="print-key-only-target"></div>
+      </td></tr></tbody>
+      <tfoot class="print-spacer-foot"><tr><td><div class="print-bot-pad"></div></td></tr></tfoot>
+    </table>
+
+    <div class="step-footer no-print" id="stepFooter"></div>
+
+    <footer class="site-footer" id="siteFooter">
+      <div class="footer-refs no-print" id="footerRefs">
+        <div class="footer-refs-title">References &amp; Official Protocols</div>
+        <ul>
+          <li><a href="https://idtsfprod.blob.core.windows.net/sitefinity/docs/default-source/protocol/alt-r-crispr-cas9-user-guide-ribonucleoprotein-electroporation-neon-transfection-system0601611532796e2eaa53ff00001c1b3c.pdf?sfvrsn=6c43407_28" target="_blank" rel="noopener">IDT — <em>Alt-R™ CRISPR-Cas9 System: Neon RNP Electroporation Protocol</em> (2019) ↗</a></li>
+          <li><a href="https://www.thermofisher.com/sg/en/home/life-science/cell-culture/cell-culture-learning-center/cell-culture-resource-library/cell-culture-transfection-application-notes/delivery-solutions-immune-cells.html" target="_blank" rel="noopener">Thermo Fisher Scientific — <em>Delivery solutions for immune cells</em> (Table 3: Cas9/gRNA RNP) ↗</a></li>
+          <li><a href="https://documents.thermofisher.com/TFS-Assets/LSG/manuals/MAN0026677-neon-nxt-UG.pdf" target="_blank" rel="noopener">Thermo Fisher Scientific — <em>Neon™ NxT Electroporation System User Guide</em> (MAN0026677) ↗</a></li>
+          <li><a href="https://www.thermofisher.com/hk/en/home/life-science/cell-culture/transfection/protocols-citations.html" target="_blank" rel="noopener">Thermo Fisher Scientific — <em>Transfection Protocols &amp; Citations (Neon CRISPR RNP Conditions)</em> ↗</a></li>
+        </ul>
+      </div>
+      <div class="local-storage-notice no-print">
+        💾 提示：本工具为纯本地单机网页，自定义细胞库、试剂库与全部实验方案均保存在当前浏览器本地缓存（非云端同步）。更换设备或清理缓存前请点「导入 / 备份」导出 <code>.json</code> 一键迁移。
+      </div>
+      <div class="footer-watermark screen-only">
+        Created by <span class="wm-cambridge">Cambridge</span> · Powered by Gemini 4
+        <button class="footer-fb-link" id="btnFooterFeedback">意见反馈</button>
+      </div>
+    </footer>
+  </main>
+
+  <div class="print-running-footer">Created by <span class="wm-cambridge">Cambridge</span> · Powered by Gemini 4</div>
+  <button class="back-to-top hidden no-print" id="btnBackToTop" title="回到顶部">↑ 顶部</button>
+
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-dialog" id="modalDialog" role="dialog" aria-modal="true">
+      <div class="modal-header"><h3 id="modalTitle"></h3><button class="icon-btn" id="btnCloseModal" aria-label="关闭">✕</button></div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <input type="file" id="jsonFileInput" accept=".json,application/json" class="hidden" />
+  <div class="toast hidden" id="toast"></div>
+
+  <script defer src="engine.js"></script>
+  <script defer src="exporters.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>

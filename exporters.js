@@ -1,0 +1,185 @@
+(function (global) {
+  'use strict';
+
+  const E = global.NeonEngine;
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  function triggerDownload(name, data, mime) {
+    const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function safeName(project, suffix, ext) {
+    return `${(project.projectName || 'neon-nxt').replace(/[\\/:*?"<>|\s]+/g, '_')}${suffix ? '_' + suffix : ''}_${new Date().toISOString().slice(0, 10)}.${ext}`;
+  }
+
+  function getKeySummaryRows(project, plan) {
+    const cu = plan.culture;
+    const headers = ['孔位', '顺序', '样本', '细胞系', '细胞/10µL', '策略', 'Buffer', 'Cas9', 'sgRNA', 'Donor', '电转参数', '单管体系 (12µL)', '添加剂'];
+    const rows = plan.reactions.map(r => {
+      const mix = r.editType === 'KI'
+        ? `RNP ${r.rnpVolUl}µL+Donor ${r.donorVolUl}µL+细胞 ${r.cellVolUl}µL`
+        : (r.padVolUl > 0 ? `RNP ${r.rnpVolUl}µL+补液 ${r.padVolUl}µL+细胞 ${r.cellVolUl}µL` : `RNP ${r.rnpVolUl}µL+细胞 ${r.cellVolUl}µL`);
+      return [
+        r.wellKey || '-', `#${r.runOrder}`, r.label, r.cellName, `${r.cellsPer10uL}×10⁴`, r.editType, r.buffer,
+        `${r.cas9Final_uM} µM`, `${r.sgrnaName} (${r.sgFinal_uM} µM)`,
+        r.editType === 'KI' ? `${r.donorName} (${r.donorType === 'ssODN' ? r.donorFinal_uM + ' µM' : r.dsTargetNg + ' ng'})` : '-',
+        r.paramsText, mix, cu.additiveEnabled ? `${cu.additiveName} ${cu.additiveFinal_uM}µM` : '无'
+      ];
+    });
+    return { headers, rows };
+  }
+
+  function printKeySummary(project, plan) {
+    const mount = document.getElementById('printKeySummaryMount');
+    if (!mount) return;
+    const { headers, rows } = getKeySummaryRows(project, plan);
+    mount.innerHTML = `<div style="margin-bottom:8px;"><h2 style="margin:0 0 3px;font-size:13.5pt;">${esc(project.projectName)} — 关键实验参数汇总表</h2><div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 (${plan.culture.wellVol_uL} µL/孔)</div></div><div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    document.body.classList.add('print-key-only');
+    setTimeout(() => { window.print(); document.body.classList.remove('print-key-only'); }, 120);
+  }
+
+  async function copyKeySummaryTable(project, plan) {
+    const { headers, rows } = getKeySummaryRows(project, plan);
+    const tsv = [headers, ...rows].map(r => r.join('\t')).join('\n');
+    const html = `<table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    try {
+      if (navigator.clipboard && window.ClipboardItem) { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([tsv], { type: 'text/plain' }) })]); return true; }
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(tsv); return true; }
+    } catch (e) {}
+    const ta = document.createElement('textarea'); ta.value = tsv; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove();
+    return ok;
+  }
+
+  function downloadKeySummaryCsv(project, plan) {
+    const { headers, rows } = getKeySummaryRows(project, plan);
+    triggerDownload(safeName(project, 'key_params', 'csv'), '\uFEFF' + [headers, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv;charset=utf-8');
+  }
+
+  function downloadFullCsv(project, plan) {
+    const { headers, rows } = getKeySummaryRows(project, plan);
+    const out = [headers, ...rows, [], ['Cas9 总 Mix', 'Buffer', 'Cas9原液(uL)', 'Buffer(uL)']];
+    plan.cas9MasterMixes.forEach(p => out.push([p.cas9Name, p.buffer, p.stockUl, p.bufUl]));
+    out.push([], ['RNP 组装', 'Buffer', '取Cas9悬液(uL)', '加sgRNA(uL)']);
+    plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl]));
+    out.push([], ['细胞系', 'Buffer', '计划/10uL', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
+    plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
+    triggerDownload(safeName(project, 'full', 'csv'), '\uFEFF' + out.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv;charset=utf-8');
+  }
+
+  function downloadAllStoreJson(store) { triggerDownload(`neon_nxt_backup_all_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(store, null, 2), 'application/json;charset=utf-8'); }
+  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 37, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
+
+  function downloadMarkdown(store, project, plan, modules, timelineItems) {
+    const cfg = project.config, cu = plan.culture;
+    const md = [`# ${project.projectName}`, `> 日期：${new Date().toLocaleDateString('zh-CN')} | 仪器：Invitrogen™ Neon™ NxT (${cfg.tipSize} µL)\n`];
+    if (modules.summary) md.push('## 一、总览', `- ${plan.metrics.totalRxns} 管（KO ${plan.metrics.koCount} / KI ${plan.metrics.kiCount}）｜Buffer：${plan.usedBuffers.join('、')}｜${plan.eBufferName} × ${plan.metrics.tubeCount} 管`, `- ${project.plate.format} 孔板 (${cu.wellVol_uL} µL/孔，配 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${cu.additiveName}` : ''})\n`);
+    if (modules.supplies) { md.push('## 物资速备清单'); plan.supplies.forEach(s => md.push(`- [ ] ${s}`)); md.push(''); }
+    if (modules.tables) {
+      md.push('## 二、Cas9 总 Mix 与 RNP 组装（室温 10–20 min）', '| Buffer | 加 Cas9 原液 | 加 Buffer |', '| :--- | :--- | :--- |');
+      plan.cas9MasterMixes.forEach(p => md.push(`| ${p.buffer} | ${p.stockUl} µL | ${p.bufUl} µL |`));
+      md.push('', '| sgRNA | Buffer | 取 Cas9 悬液 | 加 sgRNA | 分装与每管加样 |', '| :--- | :--- | :--- | :--- | :--- |');
+      plan.rnpMixes.forEach(m => md.push(`| ${m.sgrnaName} | ${m.buffer} | ${m.cas9SubMixUl} µL | ${m.sgWorkMixUl} µL | ${m.branches.map(br => `${br.labels.join('/')}：${br.rnpVolUl}µL RNP${br.editType === 'KI' ? `+${br.donorVolUl}µL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}µL补液` : '')}+${br.cellVolUl}µL细胞`).join('；')} |`));
+      md.push('');
+    }
+    if (modules.protocol) { md.push('## 三、细胞离心与重悬', '| 细胞系 | Buffer | 吸取离心 | 洗后重悬 | 每管加细胞 |', '| :--- | :--- | :--- | :--- | :--- |'); plan.cellGroups.forEach(cg => md.push(`| ${cg.cellName} | ${cg.buffer} | ${cg.harvestText} | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |`)); md.push(''); }
+    if (modules.order) { const { headers, rows } = getKeySummaryRows(project, plan); md.push('## 四、上样顺序与关键参数', `| ${headers.join(' | ')} |`, `| ${headers.map(() => ':---').join(' | ')} |`); rows.forEach(r => md.push(`| ${r.join(' | ')} |`)); md.push(''); }
+    if (modules.timeline) { md.push('## 五、电转后时间线'); timelineItems.forEach(t => md.push(`- [ ] **${t.time}**：${t.text}`)); md.push(''); }
+    const arch = [];
+    store.reagents.cas9.forEach(c => { if (c.company || c.catalogNo) arch.push(`- **${c.name}**：${c.company || '-'} #${c.catalogNo || '-'} (${c.concMgMl} mg/mL)`); });
+    store.reagents.sgrnas.forEach(g => { if (g.seq || g.targetGene || g.primerF || g.primerR) arch.push(`- **${g.name}**（${g.targetGene || '-'}）：序列 \`${g.seq || '-'}\` ｜ F：\`${g.primerF || '-'}\` ｜ R：\`${g.primerR || '-'}\` ｜ ${g.ampliconBp || '-'} bp`); });
+    store.reagents.donors.forEach(d => { if (d.seq || d.targetGene) arch.push(`- **${d.name}**（${d.targetGene || '-'}）：序列 \`${d.seq || '-'}\``); });
+    if (arch.length) md.push('## 试剂货号、序列与引物归档', ...arch, '');
+    if (modules.appendix) md.push('## 附录：Neon 枪头回收与复用参考', '1. 9 µL DNase I Buffer + 1 µL DNase I 室温 15–20 min → Stop Solution 冲 1 次；', '2. ddH₂O ×3 → 70% 乙醇 ×3 → 空打柱塞 10–15 次 → 风干并静置 ≥ 12 h。\n');
+    md.push('---\n*Created by Cambridge · Powered by Gemini 4*');
+    triggerDownload(safeName(project, 'protocol', 'md'), md.join('\n'), 'text/markdown;charset=utf-8');
+  }
+
+  // 智能孔板图例：当相同基础组合存在不同电转参数 / 细胞密度 / Donor 浓度时，自动追加差异项防撞名
+  function getPlateColorMap(project) {
+    const mode = project.plate.colorBy || 'combo', pal = E.CB_PALETTE, map = new Map(), legend = [];
+    const rxnItems = Object.values(project.plate.assignments || {}).filter(it => it && it.type === 'reaction');
+    const baseOf = it => `${it.cellName}·${it.editType}·${it.sgrnaName}${it.editType === 'KI' ? '+' + it.donorName : ''} (${it.buffer})`;
+    const varyMap = new Map();
+    rxnItems.forEach(it => {
+      const b = baseOf(it);
+      if (!varyMap.has(b)) varyMap.set(b, { params: new Set(), cells: new Set(), donors: new Set() });
+      const v = varyMap.get(b);
+      if (it.paramsText) v.params.add(it.paramsText);
+      if (it.cellsPer10uL) v.cells.add(it.cellsPer10uL);
+      if (it.editType === 'KI' && it.donorFinal_uM) v.donors.add(it.donorFinal_uM);
+    });
+
+    const keyAndLabel = it => {
+      if (it.type === 'untreated') return { key: '__U__', label: '未电转对照 (Untreated)' };
+      if (mode === 'cell') return { key: `c_${it.cellName}`, label: it.cellName };
+      if (mode === 'sgrna') return { key: `g_${it.sgrnaName}`, label: it.sgrnaName };
+      if (mode === 'buffer') return { key: `b_${it.buffer}`, label: it.buffer };
+      if (mode === 'editType') return { key: `t_${it.editType}`, label: it.editType };
+      const base = baseOf(it), v = varyMap.get(base), diffs = [];
+      if (v && v.params.size > 1 && it.paramsText) diffs.push(it.paramsText);
+      if (v && v.cells.size > 1 && it.cellsPer10uL) diffs.push(`${it.cellsPer10uL}万`);
+      if (v && v.donors.size > 1 && it.editType === 'KI' && it.donorFinal_uM) diffs.push(`${it.donorFinal_uM}µM`);
+      const lbl = diffs.length ? `${base} [${diffs.join(' · ')}]` : base;
+      return { key: it.comboKey || lbl, label: lbl };
+    };
+
+    Object.values(project.plate.assignments || {}).forEach(it => {
+      if (!it) return;
+      const { key, label } = keyAndLabel(it);
+      if (map.has(key)) return;
+      if (key === '__U__') { map.set(key, E.UNTREATED_STYLE); legend.push({ label, style: E.UNTREATED_STYLE }); }
+      else { const st = pal[legend.filter(x => !x.label.includes('Untreated')).length % pal.length]; map.set(key, st); legend.push({ label, style: st }); }
+    });
+    return { getStyle: it => map.get(keyAndLabel(it).key) || pal[0], legend };
+  }
+
+  function buildPlateSvg(project, plan) {
+    const pl = project.plate, meta = E.PLATE_FORMATS[pl.format] || E.PLATE_FORMATS[12], { getStyle, legend } = getPlateColorMap(project);
+    const cellW = pl.format == 96 ? 78 : pl.format == 48 ? 104 : 138, cellH = pl.format == 96 ? 56 : 74, padX = 48, padY = 66, gap = 8;
+    const W = Math.max(660, padX + meta.cols * (cellW + gap) + 24);
+    const perRow = legend.some(l => l.label.length > 26) ? 2 : 3;
+    const lRows = Math.max(1, Math.ceil(legend.length / perRow)), H = padY + meta.rows * (cellH + gap) + 34 + lRows * 20 + 28;
+    const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-family:-apple-system,PingFang SC,sans-serif;background:#fff;"><rect width="${W}" height="${H}" fill="#fff"/>`];
+    parts.push(`<text x="20" y="28" font-size="16" font-weight="700" fill="#16203a">${esc(project.projectName)} — ${pl.format} 孔板排布 (${pl.wellVol_uL} µL/孔)</text>`);
+    parts.push(`<text x="20" y="46" font-size="11" fill="#5b6782">Neon™ NxT ${project.config.tipSize} µL ｜ ${esc(plan.usedBuffers.join(' / '))}${plan.culture.additiveEnabled ? ` ｜ ${esc(plan.culture.additiveName)} ${plan.culture.additiveFinal_uM} µM` : ''}</text>`);
+    for (let c = 1; c <= meta.cols; c++) parts.push(`<text x="${padX + (c - 1) * (cellW + gap) + cellW / 2}" y="${padY - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="#5b6782">${c}</text>`);
+    for (let r = 0; r < meta.rows; r++) {
+      const ch = String.fromCharCode(65 + r), y = padY + r * (cellH + gap);
+      parts.push(`<text x="26" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#5b6782">${ch}</text>`);
+      for (let c = 1; c <= meta.cols; c++) {
+        const k = `${ch}${c}`, x = padX + (c - 1) * (cellW + gap), it = pl.assignments[k];
+        if (it) {
+          const st = getStyle(it), lbl = it.label.slice(0, 14), sub = (it.type === 'untreated' ? 'Untreated' : `${it.editType} · ${it.editType === 'KI' ? it.donorName : it.sgrnaName}`).slice(0, 17);
+          parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="${st.bg}" stroke="${st.border}" stroke-width="2"/><text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10" font-weight="700" fill="${st.text}" opacity="0.75">${k}</text><text x="${x + cellW / 2}" y="${y + cellH / 2 + 3}" text-anchor="middle" font-size="11" font-weight="700" fill="${st.text}">${esc(lbl)}</text><text x="${x + cellW / 2}" y="${y + cellH - 10}" text-anchor="middle" font-size="9.5" fill="${st.text}">${esc(sub)}</text>`);
+        } else {
+          parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="#f4f6fb" stroke="#d5deef" stroke-dasharray="4 3"/><text x="${x + cellW / 2}" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="10" fill="#94a3b8">${k}</text>`);
+        }
+      }
+    }
+    const baseLy = padY + meta.rows * (cellH + gap) + 22, colW = Math.floor((W - 40) / perRow);
+    legend.forEach((l, i) => parts.push(`<rect x="${20 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20 - 10}" width="12" height="12" rx="3" fill="${l.style.bg}" stroke="${l.style.border}"/><text x="${37 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20}" font-size="10.5" font-weight="600" fill="#16203a">${esc(l.label.slice(0, 38))}</text>`));
+    parts.push(`<text x="${W - 20}" y="${H - 12}" text-anchor="end" font-size="11" fill="#64748b">Created by <tspan font-size="14" font-style="italic" font-weight="600" fill="#16203a" style="font-family:Baskerville,Didot,Georgia,serif;letter-spacing:0.04em;">Cambridge</tspan> · Powered by Gemini 4</text></svg>`);
+    return { svg: parts.join(''), width: W, height: H };
+  }
+
+  function downloadPlateSvg(project, plan) { triggerDownload(safeName(project, 'plate', 'svg'), buildPlateSvg(project, plan).svg, 'image/svg+xml;charset=utf-8'); }
+  function downloadPlatePng(project, plan, onDone) {
+    const { svg, width, height } = buildPlateSvg(project, plan), img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    img.onload = () => {
+      const canvas = document.createElement('canvas'); canvas.width = width * 2; canvas.height = height * 2;
+      const ctx = canvas.getContext('2d'); ctx.scale(2, 2); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0); URL.revokeObjectURL(url);
+      canvas.toBlob(blob => { if (blob) { triggerDownload(safeName(project, 'plate', 'png'), blob, 'image/png'); if (onDone) onDone(); } }, 'image/png');
+    };
+    img.src = url;
+  }
+
+  global.NeonExporters = {
+    getKeySummaryRows, printKeySummary, copyKeySummaryTable, downloadKeySummaryCsv, downloadFullCsv,
+    downloadAllStoreJson, downloadProjectJson, downloadMarkdown, getPlateColorMap, buildPlateSvg, downloadPlateSvg, downloadPlatePng
+  };
+})(window);
