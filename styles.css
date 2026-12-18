@@ -398,3 +398,17 @@ details.drawer .drawer-body { padding: 6px 13px 13px; border-top: 1px solid var(
     border-top: 0.5pt solid #94a3b8; padding-top: 3px; background: #fff;
   }
 }
+/* v3.8 移动端孔板布局溢出修复 */
+.grid-plate > *, .card, .table-wrap { min-width: 0; }
+@media (max-width: 960px) {
+  .grid-plate { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  html, body { overflow-x: hidden; }
+  .plate-shell { padding: 8px; }
+  .plate-grid { min-width: 0; gap: 4px; }
+  .plate-96 .plate-grid { min-width: 460px; }
+  .well { min-height: 48px; padding: 3px; border-radius: 8px; }
+  .well-label { font-size: 10.5px; }
+  .well-sub { font-size: 8.5px; }
+}

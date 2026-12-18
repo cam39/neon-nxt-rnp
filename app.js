@@ -12,6 +12,36 @@
   const E = global.NeonEngine;
   const X = global.NeonExporters;
   const WEB3FORMS_KEY = 'db890e3d-02d3-45c9-9d05-9515f81b089a';
+  const APP_VERSION = 'v3.8';
+  const SEEN_VER_KEY = 'neon_nxt_seen_ver';
+
+  const CHANGELOG = [
+    {
+      ver: 'v3.8', date: '2026-12-19',
+      items: [
+        '修复 iPhone / 手机端第 ③ 步孔板右侧卡片溢出屏幕的排版问题',
+        '摸条件生成器新增「RNP (Cas9+sgRNA) 浓度倍数梯度」并支持全细胞系动态自适应预览',
+        'Donor 余量严格与「Mix 多配 +X 份」联动；孔板图例自动区分电转参数/密度/浓度差异',
+        '新增版本更新日志（仅首次打开新版本提示，之后自动静默）'
+      ]
+    },
+    {
+      ver: 'v3.7', date: '2026-12-18',
+      items: [
+        '切换细胞系自动按新细胞从 #1 起智能命名（不覆盖手动自定义名）',
+        '所有弹窗支持按 Enter 回车直接保存并关闭；表 4 拆开细胞与参数并补全 µL 单位',
+        '打印默认隐藏浏览器网址与页眉时间，每页底部固定 Cambridge 页脚，支持物资清单打印',
+        '新增匿名「意见反馈」入口'
+      ]
+    },
+    {
+      ver: 'v3.6', date: '2026-12-18',
+      items: [
+        '支持单样本独立配置 KO/KI、重悬 Buffer (R/GE/T)、电转参数与细胞密度',
+        '内置 24 种 Neon / Neon™ NxT 细胞参数，跨方案全局永久保存并支持 .json 一键迁移'
+      ]
+    }
+  ];
 
   let store = E.loadStore();
   let state = E.getActiveProject(store);
@@ -221,7 +251,7 @@
       const sg = E.findById(store.reagents.sgrnas, s.sgrnaId), dn = E.findById(store.reagents.donors, s.donorId), isDs = dn && dn.type === 'dsDNA';
       return `<div class="sample-card" data-smp-id="${s.id}">
         <div class="sample-head">
-          <div style="display:flex;align-items:center;gap:8px;"><span class="sample-index">#${String(idx + 1).padStart(2, '0')}</span><input class="sample-name-input" data-field="label" value="${esc(s.label)}" title="${esc(s.label)}" /></div>
+          <div style="display:flex;align-items:center;gap:8px;"><span class="sample-index">#${String(idx + 1).padStart(2, '0')}</span><input class="sample-name-input" data-field="label" value="${esc(s.label)}" title="${esc(s.label)}" />${Number(s.rnpScale || 1) !== 1 ? `<span class="pill pill-warn">${s.rnpScale}× RNP</span>` : ''}</div>
           <div style="display:flex;gap:6px;"><button class="btn btn-xs" data-act="dup">复制</button>${state.samples.length > 1 ? '<button class="btn btn-xs btn-danger-ghost" data-act="del">删除</button>' : ''}</div>
         </div>
         <div class="smp-row-1">
@@ -291,8 +321,7 @@
     if (fillBtn) fillBtn.onclick = () => { pushUndo(); const f = state.samples[0]; state.samples.forEach(s => { s.cellId = f.cellId; s.cas9Id = f.cas9Id; s.voltage = f.voltage; s.width = f.width; s.pulses = f.pulses; s.cellsPer10uL = f.cellsPer10uL; }); persist(true); showToast('已向下填充细胞系与参数', true); };
 
     root.querySelectorAll('[data-smp-id]').forEach(container => {
-      const smp = state.samples.find(x => x.id === container.dataset.smpId);
-      if (!smp) return;
+      const smp = state.samples.find(x => x.id === container.dataset.smpId); if (!smp) return;
       const setEditType = t => {
         pushUndo(); smp.editType = t;
         if (smp.buffer !== 'Buffer T') smp.buffer = t === 'KI' ? 'GE Buffer' : 'Buffer R';
@@ -316,13 +345,7 @@
             if (f === 'editType') { setEditType(el.value); return; }
             pushUndo(); smp[f] = el.value;
             if (f === 'buffer') smp.bufferManual = true;
-            if (f === 'cellId') {
-              const c = E.findById(store.cells, el.value);
-              if (c) {
-                if (isAutoSampleLabel(smp.label)) smp.label = nextCellSampleLabel(c.id, smp.id);
-                smp.voltage = c.voltage; smp.width = c.width; smp.pulses = c.pulses; smp.cellsPer10uL = c.cellsPer10uL;
-              }
-            }
+            if (f === 'cellId') { const c = E.findById(store.cells, el.value); if (c) { if (isAutoSampleLabel(smp.label)) smp.label = nextCellSampleLabel(c.id, smp.id); smp.voltage = c.voltage; smp.width = c.width; smp.pulses = c.pulses; smp.cellsPer10uL = c.cellsPer10uL; } }
             persist(true);
           };
         } else { el.oninput = () => { smp[f] = el.value; E.saveStore(store); }; el.onblur = () => renderAll(); }
@@ -336,10 +359,7 @@
   function buildCenteredSeq(center, count, step, minVal) {
     const start = center - Math.floor((count - 1) / 2) * step;
     let arr = Array.from({ length: count }, (_, i) => E.round(start + i * step, 1));
-    if (arr[0] < minVal) {
-      const shift = Math.ceil((minVal - arr[0]) / step) * step;
-      arr = arr.map(v => E.round(v + shift, 1));
-    }
+    if (arr[0] < minVal) { const shift = Math.ceil((minVal - arr[0]) / step) * step; arr = arr.map(v => E.round(v + shift, 1)); }
     return arr;
   }
 
@@ -348,14 +368,14 @@
     const defDenStep = initCell.cellsPer10uL >= 20 ? 10 : (initCell.cellsPer10uL >= 10 ? 5 : 4);
     openModal('⚡ 摸条件梯度 & 批量矩阵生成器', `
       <div class="form-grid" style="margin-bottom:12px;">
-        <div class="field"><label>目标细胞系（梯度将围绕其官方推荐值展开）</label><select id="optCell">${store.cells.map(c => `<option value="${c.id}" ${c.id === initCell.id ? 'selected' : ''}>${esc(c.name)} (${c.voltage}V/${c.width}ms/${c.pulses}p · ${c.cellsPer10uL}万)</option>`).join('')}</select></div>
+        <div class="field"><label>目标细胞系（围绕其推荐参数动态生成）</label><select id="optCell">${store.cells.map(c => `<option value="${c.id}" ${c.id === initCell.id ? 'selected' : ''}>${esc(c.name)} (${c.voltage}V/${c.width}ms/${c.pulses}p · ${c.cellsPer10uL}万)</option>`).join('')}</select></div>
         <div class="field"><label>生成方式</label><select id="optMode"><option value="replace">替换当前样本列表</option><option value="append">追加到现有样本之后</option></select></div>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
         <div class="metric-tile">
-          <div style="font-weight:700;margin-bottom:6px;">1. 电转参数梯度（随细胞系自适应）</div>
+          <div style="font-weight:700;margin-bottom:6px;">1. 电转参数梯度</div>
           <div class="form-grid" style="grid-template-columns:1.2fr 0.8fr 0.9fr;gap:6px;margin-bottom:6px;">
-            <div class="field"><label>摸索维度</label><select id="optEpAxis"><option value="voltage">电压 (V)</option><option value="width">脉宽 (ms)</option><option value="pulses">脉冲数 (p)</option></select></div>
+            <div class="field"><label>维度</label><select id="optEpAxis"><option value="voltage">电压 (V)</option><option value="width">脉宽 (ms)</option><option value="pulses">脉冲 (p)</option></select></div>
             <div class="field"><label>管数</label><input type="number" min="2" max="12" class="input" id="optEpCount" value="3" /></div>
             <div class="field"><label>步进</label><input type="number" min="1" class="input" id="optEpStep" value="100" /></div>
           </div>
@@ -376,7 +396,7 @@
         </div>
 
         <div class="metric-tile">
-          <div style="font-weight:700;margin-bottom:6px;">3. 细胞密度梯度（随推荐密度展开）</div>
+          <div style="font-weight:700;margin-bottom:6px;">3. 细胞密度梯度</div>
           <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
             <div class="field"><label>管数</label><input type="number" min="2" max="10" class="input" id="optDenCount" value="3" /></div>
             <div class="field"><label>步进 (×10⁴/10µL)</label><input type="number" min="1" class="input" id="optDenStep" value="${defDenStep}" /></div>
@@ -386,85 +406,49 @@
         </div>
 
         <div class="metric-tile">
-          <div style="font-weight:700;margin-bottom:6px;">4. 按全局试剂库批量生成</div>
-          <div class="metric-sub" style="margin-bottom:8px;">按现有全部 ${store.reagents.sgrnas.length} 条 sgRNA × Donor 批量建行，均采用所选细胞系推荐条件</div>
-          <button class="btn btn-secondary btn-xs" id="optMatrix">批量生成</button>
+          <div style="font-weight:700;margin-bottom:6px;">4. RNP (Cas9 + sgRNA) 浓度梯度</div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:6px;">
+            <div class="field"><label>管数</label><input type="number" min="2" max="8" class="input" id="optRnpCount" value="3" /></div>
+            <div class="field"><label>起始倍数</label><input type="number" min="0.25" step="0.25" class="input" id="optRnpStart" value="0.5" /></div>
+            <div class="field"><label>步进倍数</label><input type="number" min="0.25" step="0.25" class="input" id="optRnpStep" value="0.5" /></div>
+          </div>
+          <div class="metric-sub" id="optRnpPrev" style="margin-bottom:8px;color:var(--primary);font-weight:600;"></div>
+          <button class="btn btn-secondary btn-xs" id="optRnp">生成 RNP 梯度</button>
         </div>
+      </div>
+      <div class="metric-tile" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div><strong>5. 按全局试剂库批量生成</strong><div class="metric-sub">按现有全部 ${store.reagents.sgrnas.length} 条 sgRNA × Donor 批量建行</div></div>
+        <button class="btn btn-secondary btn-sm" id="optMatrix">批量生成</button>
       </div>`, `<button class="btn" onclick="NeonApp.closeModal()">关闭</button>`);
 
     const gc = () => E.findById(store.cells, document.getElementById('optCell').value);
-    const applySamples = arr => {
-      pushUndo();
-      if (document.getElementById('optMode').value === 'append') state.samples = state.samples.concat(arr);
-      else state.samples = arr;
-      state.viewMode = 'batch'; closeModal(); persist(true); showToast(`已生成 ${arr.length} 管样本`, true);
-    };
-
-    const getEpArr = () => {
-      const c = gc(), axis = document.getElementById('optEpAxis').value;
-      const cnt = Math.max(2, Math.min(12, parseInt(document.getElementById('optEpCount').value, 10) || 3));
-      const step = Math.max(1, Number(document.getElementById('optEpStep').value) || (axis === 'voltage' ? 100 : axis === 'width' ? 5 : 1));
-      const center = axis === 'voltage' ? c.voltage : axis === 'width' ? c.width : c.pulses;
-      const minV = axis === 'voltage' ? 200 : 1;
-      return { c, axis, arr: buildCenteredSeq(center, cnt, step, minV) };
-    };
-    const getDnArr = () => {
-      const cnt = Math.max(2, Math.min(12, parseInt(document.getElementById('optDnCount').value, 10) || 4));
-      const st = Math.max(0.1, Number(document.getElementById('optDnStart').value) || 1);
-      const sp = Math.max(0.1, Number(document.getElementById('optDnStep').value) || 1);
-      const withKo = document.getElementById('optDnWithKo').checked;
-      return { withKo, arr: Array.from({ length: cnt }, (_, i) => E.round(st + i * sp, 2)) };
-    };
-    const getDenArr = () => {
-      const c = gc(), cnt = Math.max(2, Math.min(10, parseInt(document.getElementById('optDenCount').value, 10) || 3));
-      const sp = Math.max(1, Number(document.getElementById('optDenStep').value) || 5);
-      return { c, arr: buildCenteredSeq(c.cellsPer10uL, cnt, sp, 2) };
-    };
+    const applySamples = arr => { pushUndo(); state.samples = document.getElementById('optMode').value === 'append' ? state.samples.concat(arr) : arr; state.viewMode = 'batch'; closeModal(); persist(true); showToast(`已生成 ${arr.length} 管样本`, true); };
+    const getEpArr = () => { const c = gc(), ax = document.getElementById('optEpAxis').value, cnt = Math.max(2, Math.min(12, parseInt(document.getElementById('optEpCount').value, 10) || 3)), step = Math.max(1, Number(document.getElementById('optEpStep').value) || (ax === 'voltage' ? 100 : ax === 'width' ? 5 : 1)); return { c, axis: ax, arr: buildCenteredSeq(ax === 'voltage' ? c.voltage : ax === 'width' ? c.width : c.pulses, cnt, step, ax === 'voltage' ? 200 : 1) }; };
+    const getDnArr = () => ({ withKo: document.getElementById('optDnWithKo').checked, arr: Array.from({ length: Math.max(2, Math.min(12, parseInt(document.getElementById('optDnCount').value, 10) || 4)) }, (_, i) => E.round((Math.max(0.1, Number(document.getElementById('optDnStart').value) || 1)) + i * (Math.max(0.1, Number(document.getElementById('optDnStep').value) || 1)), 2)) });
+    const getDenArr = () => { const c = gc(); return { c, arr: buildCenteredSeq(c.cellsPer10uL, Math.max(2, Math.min(10, parseInt(document.getElementById('optDenCount').value, 10) || 3)), Math.max(1, Number(document.getElementById('optDenStep').value) || 5), 2) }; };
+    const getRnpArr = () => Array.from({ length: Math.max(2, Math.min(8, parseInt(document.getElementById('optRnpCount').value, 10) || 3)) }, (_, i) => E.round((Math.max(0.25, Number(document.getElementById('optRnpStart').value) || 0.5)) + i * (Math.max(0.25, Number(document.getElementById('optRnpStep').value) || 0.5)), 2));
 
     const refreshPreviews = () => {
-      const ep = getEpArr(), unit = ep.axis === 'voltage' ? 'V' : ep.axis === 'width' ? 'ms' : 'p';
-      document.getElementById('optEpPrev').textContent = `基准 ${ep.c.voltage}V/${ep.c.width}ms/${ep.c.pulses}p → ${ep.arr.map(v => `${v}${unit}`).join(' / ')}`;
+      const ep = getEpArr(), u = ep.axis === 'voltage' ? 'V' : ep.axis === 'width' ? 'ms' : 'p';
+      document.getElementById('optEpPrev').textContent = `基准 ${ep.c.voltage}V/${ep.c.width}ms/${ep.c.pulses}p → ${ep.arr.map(v => `${v}${u}`).join(' / ')}`;
       const dn = getDnArr();
-      document.getElementById('optDnPrev').textContent = `${dn.withKo ? 'KO对照 + ' : ''}KI：${dn.arr.map(v => `${v}µM`).join(' / ')}`;
+      document.getElementById('optDnPrev').textContent = `${dn.withKo ? 'KO + ' : ''}KI：${dn.arr.map(v => `${v}µM`).join(' / ')}`;
       const de = getDenArr();
       document.getElementById('optDenPrev').textContent = `推荐 ${de.c.cellsPer10uL}万 → ${de.arr.map(v => `${v}万`).join(' / ')}`;
+      const rn = getRnpArr(), bc = Number(state.config.cas9Final_uM) || 1.55;
+      document.getElementById('optRnpPrev').textContent = rn.map(s => `${s}× (${E.round(bc * s, 2)}µM)`).join(' / ');
     };
 
-    document.getElementById('optEpAxis').onchange = e => {
-      document.getElementById('optEpStep').value = e.target.value === 'voltage' ? 100 : e.target.value === 'width' ? 5 : 1;
-      refreshPreviews();
-    };
-    document.getElementById('optCell').onchange = () => {
-      const c = gc();
-      document.getElementById('optDenStep').value = c.cellsPer10uL >= 20 ? 10 : (c.cellsPer10uL >= 10 ? 5 : 4);
-      refreshPreviews();
-    };
-    ['optEpCount', 'optEpStep', 'optDnCount', 'optDnStart', 'optDnStep', 'optDnWithKo', 'optDenCount', 'optDenStep'].forEach(id => {
-      const el = document.getElementById(id); el.oninput = el.onchange = refreshPreviews;
-    });
+    document.getElementById('optEpAxis').onchange = e => { document.getElementById('optEpStep').value = e.target.value === 'voltage' ? 100 : e.target.value === 'width' ? 5 : 1; refreshPreviews(); };
+    document.getElementById('optCell').onchange = () => { const c = gc(); document.getElementById('optDenStep').value = c.cellsPer10uL >= 20 ? 10 : (c.cellsPer10uL >= 10 ? 5 : 4); refreshPreviews(); };
+    ['optEpCount', 'optEpStep', 'optDnCount', 'optDnStart', 'optDnStep', 'optDnWithKo', 'optDenCount', 'optDenStep', 'optRnpCount', 'optRnpStart', 'optRnpStep'].forEach(id => { const el = document.getElementById(id); el.oninput = el.onchange = refreshPreviews; });
     refreshPreviews();
 
-    document.getElementById('optVolt').onclick = () => {
-      const { c, axis, arr } = getEpArr(), unit = axis === 'voltage' ? 'V' : axis === 'width' ? 'ms' : 'p';
-      applySamples(arr.map(v => E.makeSample({ label: `${c.name} ${v}${unit}`, cellId: c.id, editType: 'KO', [axis]: v }, c)));
-    };
-    document.getElementById('optDonor').onclick = () => {
-      const c = gc(), { withKo, arr } = getDnArr(), list = [];
-      if (withKo) list.push(E.makeSample({ label: `${c.name} KO对照`, cellId: c.id, editType: 'KO', buffer: 'Buffer R' }, c));
-      arr.forEach(u => list.push(E.makeSample({ label: `${c.name} KI ${u}µM`, cellId: c.id, editType: 'KI', buffer: 'GE Buffer', donorFinal_uM: u }, c)));
-      applySamples(list);
-    };
-    document.getElementById('optDens').onclick = () => {
-      const { c, arr } = getDenArr();
-      applySamples(arr.map(d => E.makeSample({ label: `${c.name} ${d}万`, cellId: c.id, editType: 'KO', cellsPer10uL: d }, c)));
-    };
-    document.getElementById('optMatrix').onclick = () => {
-      const c = gc();
-      applySamples(store.reagents.sgrnas.map((g, i) => {
-        const dn = store.reagents.donors[i] || store.reagents.donors[0];
-        return E.makeSample({ label: `${c.name} ${g.name}`, cellId: c.id, editType: dn ? 'KI' : 'KO', sgrnaId: g.id, donorId: dn ? dn.id : '' }, c);
-      }));
-    };
+    document.getElementById('optVolt').onclick = () => { const { c, axis, arr } = getEpArr(), u = axis === 'voltage' ? 'V' : axis === 'width' ? 'ms' : 'p'; applySamples(arr.map(v => E.makeSample({ label: `${c.name} ${v}${u}`, cellId: c.id, editType: 'KO', [axis]: v }, c))); };
+    document.getElementById('optDonor').onclick = () => { const c = gc(), { withKo, arr } = getDnArr(), list = []; if (withKo) list.push(E.makeSample({ label: `${c.name} KO对照`, cellId: c.id, editType: 'KO', buffer: 'Buffer R' }, c)); arr.forEach(u => list.push(E.makeSample({ label: `${c.name} KI ${u}µM`, cellId: c.id, editType: 'KI', buffer: 'GE Buffer', donorFinal_uM: u }, c))); applySamples(list); };
+    document.getElementById('optDens').onclick = () => { const { c, arr } = getDenArr(); applySamples(arr.map(d => E.makeSample({ label: `${c.name} ${d}万`, cellId: c.id, editType: 'KO', cellsPer10uL: d }, c))); };
+    document.getElementById('optRnp').onclick = () => { const c = gc(), arr = getRnpArr(); applySamples(arr.map(s => E.makeSample({ label: `${c.name} ${s}×RNP`, cellId: c.id, editType: 'KO', rnpScale: s }, c))); };
+    document.getElementById('optMatrix').onclick = () => { const c = gc(); applySamples(store.reagents.sgrnas.map((g, i) => { const dn = store.reagents.donors[i] || store.reagents.donors[0]; return E.makeSample({ label: `${c.name} ${g.name}`, cellId: c.id, editType: dn ? 'KI' : 'KO', sgrnaId: g.id, donorId: dn ? dn.id : '' }, c); })); };
   }
 // ==================== STEP 2: 表 1 / 表 2A·2B / 表 3 ====================
   function renderTable1Html(interactive) {
@@ -530,8 +514,8 @@
       ? `<div class="table-caption">表 2A · Cas9 悬液总 Mix（36 µM，按 Buffer 配制）</div><div class="table-wrap" style="margin-bottom:10px;"><table><thead><tr><th>重悬 Buffer</th><th>加 Cas9 原液</th><th>加重悬 Buffer</th></tr></thead><tbody>${plan.cas9MasterMixes.map(p => `<tr><td><span class="pill ${p.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(p.buffer)}</span></td><td class="highlight-val num">${p.stockUl} µL</td><td class="highlight-val num">${p.bufUl} µL</td></tr>`).join('')}</tbody></table></div>`
       : `<div class="table-caption">表 2A · Cas9 悬液总 Mix（36 µM，按重悬 Buffer 合并）</div><div class="table-wrap" style="margin-bottom:14px;"><table><thead><tr><th>Cas9</th><th>Buffer</th><th>涵盖 sgRNA</th><th>管数 (+余量)</th><th>加 Cas9 原液</th><th>加 Buffer</th><th>总体积</th></tr></thead><tbody>${plan.cas9MasterMixes.map(p => `<tr><td><strong>${esc(p.cas9Name)}</strong></td><td><span class="pill ${p.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(p.buffer)}</span></td><td class="ellipsis" title="${esc(p.sgListText)}">${esc(p.sgListText)}</td><td class="muted-num">${p.rxnCount} 管 (+${E.round(p.effRxnCount - p.rxnCount, 2)})</td><td class="highlight-val num">${p.stockUl} µL</td><td class="highlight-val num">${p.bufUl} µL</td><td class="muted-num">${p.totalUl} µL</td></tr>`).join('')}</tbody></table></div>`;
     const t2b = simplified
-      ? `<div class="table-caption">表 2B · 各 sgRNA 组装与每管分装加样</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>取表 2A Cas9 悬液</th><th>加 sgRNA</th><th>每管分装与加样 (→${plan.rxnTotalUl} µL)</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong></td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL</td><td>${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong>${br.donorVolUl} µL ${esc(br.donorName)}</strong>` : (br.padVolUl > 0 ? ` + ${br.padVolUl} µL 补液` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="table-caption">表 2B · 各 sgRNA 组装与 Donor 分装明细</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>管数 (+余量)</th><th>取表 2A Cas9 悬液</th><th>加 sgRNA</th><th>RNP / 摩尔比</th><th>分装与 Donor / 细胞加样</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong></td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="muted-num">${m.rxnCount} (+${plan.mixExtra})</td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL <span class="muted-num">(${m.sgWorkConc}µM)</span></td><td class="muted-num">${m.totalRnpMixUl} µL · ${m.molarRatio}:1</td><td style="font-size:12px;">${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong style="color:var(--purple);">${br.donorVolUl} µL ${esc(br.donorName)}</strong> (${br.donorType === 'ssODN' ? br.donorFinal_uM + 'µM' : br.dsTargetNg + 'ng'})` : (br.padVolUl > 0 ? ` + 补 ${br.padVolUl} µL` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
+      ? `<div class="table-caption">表 2B · 各 sgRNA 组装与每管分装加样</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>取表 2A Cas9 悬液</th><th>加 sgRNA</th><th>每管分装与加样 (→${plan.rxnTotalUl} µL)</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL</td><td>${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong>${br.donorVolUl} µL ${esc(br.donorName)}</strong>` : (br.padVolUl > 0 ? ` + ${br.padVolUl} µL 补液` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="table-caption">表 2B · 各 sgRNA 组装与 Donor 分装明细</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>管数 (+余量)</th><th>取表 2A Cas9 悬液</th><th>加 sgRNA</th><th>RNP / 摩尔比</th><th>分装与 Donor / 细胞加样</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill pill-warn">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="muted-num">${m.rxnCount} (+${plan.mixExtra})</td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL <span class="muted-num">(${m.sgWorkConc}µM)</span></td><td class="muted-num">${m.totalRnpMixUl} µL · ${m.molarRatio}:1</td><td style="font-size:12px;">${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong style="color:var(--purple);">${br.donorVolUl} µL ${esc(br.donorName)}</strong> (${br.donorType === 'ssODN' ? br.donorFinal_uM + 'µM' : br.dsTargetNg + 'ng'})` : (br.padVolUl > 0 ? ` + 补 ${br.padVolUl} µL` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
     return `${wf}${t2a}${t2b}`;
   }
 
@@ -662,13 +646,7 @@
       <div class="field"><label>Donor 终浓度 (µM)</label><input type="number" step="0.1" class="input" id="weDf" value="${s.donorFinal_uM}" /></div>
     </div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnSaveWell">保存并同步全局</button>`);
     document.getElementById('weType').onchange = e => { const bufEl = document.getElementById('weBuf'); if (bufEl.value !== 'Buffer T') bufEl.value = e.target.value === 'KI' ? 'GE Buffer' : 'Buffer R'; };
-    document.getElementById('weCell').onchange = e => {
-      const c = E.findById(store.cells, e.target.value);
-      if (c) {
-        const lbl = document.getElementById('weLabel'); if (isAutoSampleLabel(lbl.value)) lbl.value = nextCellSampleLabel(c.id, s.id);
-        document.getElementById('weV').value = c.voltage; document.getElementById('weW').value = c.width; document.getElementById('weP').value = c.pulses; document.getElementById('weC').value = c.cellsPer10uL;
-      }
-    };
+    document.getElementById('weCell').onchange = e => { const c = E.findById(store.cells, e.target.value); if (c) { const lbl = document.getElementById('weLabel'); if (isAutoSampleLabel(lbl.value)) lbl.value = nextCellSampleLabel(c.id, s.id); document.getElementById('weV').value = c.voltage; document.getElementById('weW').value = c.width; document.getElementById('weP').value = c.pulses; document.getElementById('weC').value = c.cellsPer10uL; } };
     document.getElementById('btnSaveWell').onclick = () => { pushUndo(); s.label = document.getElementById('weLabel').value.trim() || s.label; s.editType = document.getElementById('weType').value; s.buffer = document.getElementById('weBuf').value; s.cellId = document.getElementById('weCell').value; s.voltage = Number(document.getElementById('weV').value) || s.voltage; s.width = Number(document.getElementById('weW').value) || s.width; s.pulses = Number(document.getElementById('weP').value) || s.pulses; s.cellsPer10uL = Number(document.getElementById('weC').value) || s.cellsPer10uL; s.sgrnaId = document.getElementById('weSg').value; s.donorId = document.getElementById('weDn').value; s.donorFinal_uM = Math.max(0.1, Number(document.getElementById('weDf').value) || 3); closeModal(); persist(true); showToast(`已同步更新 ${wellKey}`, true); };
   }
 // ==================== STEP 4: 极简终版 Nature Protocols ====================
@@ -782,7 +760,7 @@
     document.getElementById('btnAddTl').onclick = () => { openModal('添加时间节点', `<div class="field" style="margin-bottom:8px;"><label>时间点</label><input class="input" id="nTlT" placeholder="例如：Day 5 单克隆铺板" /></div><div class="field"><label>操作内容</label><textarea class="input" id="nTlX" rows="3"></textarea></div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnSvTl">添加</button>`); document.getElementById('btnSvTl').onclick = () => { const time = document.getElementById('nTlT').value.trim(), text = document.getElementById('nTlX').value.trim(); if (!time || !text) return showToast('请填写完整'); state.protocol.customTimeline.push({ time, text }); closeModal(); persist(true); }; };
     root.querySelectorAll('[data-dtl]').forEach(b => { b.onclick = () => { state.protocol.customTimeline.splice(Number(b.dataset.dtl), 1); persist(true); }; });
   }
-// ==================== 全局试剂库 / 细胞库 / 项目 / 库存 / 备份 / 反馈 / 导出 / 初始化 ====================
+// ==================== 全局试剂库 / 细胞库 / 项目 / 库存 / 备份 / 反馈 / 更新日志 / 导出 / 初始化 ====================
   function openReagentModal(tab = 'sgrnas') { reagentTab = tab; renderReagentModal(); }
   function renderReagentModal(focusLast = false) {
     const showInv = !!state.config.trackInventory;
@@ -923,6 +901,19 @@
     document.getElementById('dImp').onclick = () => document.getElementById('jsonFileInput').click();
   }
 
+  function openChangelogModal() {
+    try { localStorage.setItem(SEEN_VER_KEY, APP_VERSION); } catch (e) {}
+    const html = CHANGELOG.map((c, idx) => `
+      <div class="metric-tile" style="margin-bottom:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <div><span class="pill ${idx === 0 ? 'pill-blue' : ''}">${esc(c.ver)}</span>${idx === 0 ? ' <strong style="font-size:12px;color:var(--primary);">最新版本</strong>' : ''}</div>
+          <span class="muted-num">${esc(c.date)}</span>
+        </div>
+        <ul style="margin:0 0 0 18px;padding:0;font-size:12.5px;line-height:1.7;">${c.items.map(it => `<li>${esc(it)}</li>`).join('')}</ul>
+      </div>`).join('');
+    openModal(`更新日志 · What's New (${APP_VERSION})`, html, `<button class="btn btn-primary" onclick="NeonApp.closeModal()">知道了</button>`);
+  }
+
   function openFeedbackModal() {
     openModal('💬 意见反馈与问题提交', `
       <p style="margin-top:0;font-size:12.5px;color:var(--text-sub);">遇到计算疑问、界面小 Bug、或希望补充某细胞系参数？提交后将直接转达给作者。</p>
@@ -930,11 +921,10 @@
       <div class="field"><label>详细说明（必填）</label><textarea class="input" id="fbMsg" rows="4" placeholder="请描述您遇到的问题或改进想法..."></textarea></div>`,
       `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnSendFb">发送反馈</button>`);
     document.getElementById('btnSendFb').onclick = async () => {
-      const msg = document.getElementById('fbMsg').value.trim();
-      if (!msg) return showToast('请先填写反馈内容');
+      const msg = document.getElementById('fbMsg').value.trim(); if (!msg) return showToast('请先填写反馈内容');
       const btn = document.getElementById('btnSendFb'); btn.disabled = true; btn.textContent = '发送中...';
       try {
-        const res = await fetch('https://api.web3forms.com/submit', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ access_key: WEB3FORMS_KEY, subject: `[Neon NxT Workbench] ${document.getElementById('fbType').value}`, from_name: document.getElementById('fbContact').value.trim() || 'Workbench User', message: `${msg}\n\n---\n类型: ${document.getElementById('fbType').value}\n联系方式: ${document.getElementById('fbContact').value.trim() || '未填'}\n当前步骤: Step ${state.activeStep} | 方案: ${state.projectName}` }) });
+        const res = await fetch('https://api.web3forms.com/submit', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ access_key: WEB3FORMS_KEY, subject: `[Neon NxT Workbench] ${document.getElementById('fbType').value}`, from_name: document.getElementById('fbContact').value.trim() || 'Workbench User', message: `${msg}\n\n---\n类型: ${document.getElementById('fbType').value}\n联系方式: ${document.getElementById('fbContact').value.trim() || '未填'}\n版本: ${APP_VERSION} | 步骤: Step ${state.activeStep} | 方案: ${state.projectName}` }) });
         const data = await res.json();
         if (data && data.success) { closeModal(); showToast('✓ 感谢反馈！信息已发送给作者'); }
         else { btn.disabled = false; btn.textContent = '发送反馈'; showToast('发送失败，请稍后重试'); }
@@ -974,8 +964,7 @@
     document.getElementById('modalDialog').onkeydown = e => {
       if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') {
         e.preventDefault(); e.target.dispatchEvent(new Event('change', { bubbles: true }));
-        const primaryBtn = document.querySelector('#modalFooter .btn-primary');
-        if (primaryBtn) primaryBtn.click();
+        const primaryBtn = document.querySelector('#modalFooter .btn-primary'); if (primaryBtn) primaryBtn.click();
       } else if (e.key === 'Escape') { closeModal(); }
     };
     document.getElementById('modalBackdrop').classList.remove('hidden');
@@ -994,7 +983,16 @@
     document.getElementById('btnOpenData').onclick = openDataModal;
     document.getElementById('btnQuickExport').onclick = openExportModal;
     document.getElementById('btnOpenFeedback').onclick = openFeedbackModal;
-    document.getElementById('btnFooterFeedback').onclick = openFeedbackModal;
+    const fbFoot = document.getElementById('btnFooterFeedback');
+    if (fbFoot) {
+      fbFoot.onclick = openFeedbackModal;
+      const logBtn = document.createElement('button');
+      logBtn.className = 'footer-fb-link';
+      logBtn.style.cssText = 'color:var(--text-sub);text-decoration:none;margin-left:10px;';
+      logBtn.textContent = `${APP_VERSION} 更新日志`;
+      logBtn.onclick = openChangelogModal;
+      fbFoot.insertAdjacentElement('afterend', logBtn);
+    }
     document.getElementById('btnCloseModal').onclick = closeModal;
     document.getElementById('modalBackdrop').onclick = e => { if (e.target.id === 'modalBackdrop') closeModal(); };
     document.getElementById('btnThemeToggle').onclick = () => { store.theme = store.theme === 'dark' ? 'light' : 'dark'; persist(false); applyTheme(); };
@@ -1009,10 +1007,8 @@
     });
     document.getElementById('btnResetDemo').onclick = () => {
       if (!confirm('将当前方案恢复为默认 THP-1 单样本示例？（全局细胞库和试剂库不会清空）')) return;
-      pushUndo();
-      const fresh = E.createDefaultProject(state.projectName, store.cells, store.reagents); fresh.id = state.id;
-      const idx = store.projects.findIndex(p => p.id === state.id);
-      if (idx >= 0) store.projects[idx] = fresh;
+      pushUndo(); const fresh = E.createDefaultProject(state.projectName, store.cells, store.reagents); fresh.id = state.id;
+      const idx = store.projects.findIndex(p => p.id === state.id); if (idx >= 0) store.projects[idx] = fresh;
       state = fresh; selectedWellKey = null; persist(true); showToast('已恢复默认示例', true);
     };
     document.getElementById('jsonFileInput').onchange = e => {
@@ -1028,11 +1024,9 @@
           } else if (imp && imp.singleProject && imp.project) {
             if (imp.cells && imp.cells.length) store.cells = imp.cells;
             if (imp.reagents) store.reagents = E.normalizeReagents(imp.reagents);
-            const p = E.normalizeProject(imp.project, store.cells, store.reagents); p.id = E.uid('proj');
-            store.projects.push(p); store.activeProjectId = p.id;
+            const p = E.normalizeProject(imp.project, store.cells, store.reagents); p.id = E.uid('proj'); store.projects.push(p); store.activeProjectId = p.id;
           } else {
-            const p = E.normalizeProject(imp, store.cells, store.reagents); p.id = E.uid('proj');
-            store.projects.push(p); store.activeProjectId = p.id;
+            const p = E.normalizeProject(imp, store.cells, store.reagents); p.id = E.uid('proj'); store.projects.push(p); store.activeProjectId = p.id;
           }
           closeModal(); persist(true); showToast('已一键还原 .json 存档！');
         } catch (err) { showToast('JSON 文件格式无效'); }
@@ -1041,6 +1035,8 @@
       reader.readAsText(file);
     };
     renderAll();
+    // 仅在首次打开当前新版本时自动弹出一次更新日志
+    try { if (localStorage.getItem(SEEN_VER_KEY) !== APP_VERSION) setTimeout(openChangelogModal, 250); } catch (e) {}
   }
 
   global.NeonApp = { closeModal, goStep };
