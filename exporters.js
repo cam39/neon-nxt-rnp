@@ -3,6 +3,7 @@
 
   const E = global.NeonEngine;
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const opPrefix = store => { const n = (store && store.operatorName || '').trim(); return n ? `操作者：${n} ｜ ` : ''; };
 
   function triggerDownload(name, data, mime) {
     const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
@@ -37,13 +38,13 @@
     window.removeEventListener('afterprint', exitKeySummaryPreview);
   }
 
-  function printKeySummary(project, plan) {
+  function printKeySummary(project, plan, store) {
     const mount = document.getElementById('printKeySummaryMount');
     if (!mount) return;
     const { headers, rows } = getKeySummaryRows(project, plan), cu = plan.culture;
     mount.innerHTML = `
       <div class="key-print-bar no-print">
-        <div style="font-size:12.5px;"><strong>单页关键参数汇总表预览</strong>（专为手机 / 平板 / 电脑打印优化）</div>
+        <div style="font-size:12.5px;"><strong>单页关键参数汇总表预览</strong></div>
         <div style="display:flex;gap:8px;">
           <button class="btn btn-primary btn-sm" id="btnDoKeyPrintNow">立即打印 / 存 PDF</button>
           <button class="btn btn-sm" id="btnExitKeyPrint">✕ 返回工作台</button>
@@ -51,7 +52,7 @@
       </div>
       <div style="margin-bottom:8px;">
         <h2 style="margin:0 0 3px;font-size:13.5pt;">${esc(project.projectName)} — 关键实验参数汇总表</h2>
-        <div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 × ${cu.plateCount} 块 (${cu.wellVol_uL} µL/孔)</div>
+        <div style="font-size:8.5pt;color:#334155;">${esc(opPrefix(store))}日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 × ${cu.plateCount} 块 (${cu.wellVol_uL} µL/孔)</div>
       </div>
       <div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
     document.getElementById('btnDoKeyPrintNow').onclick = () => window.print();
@@ -93,11 +94,11 @@
   }
 
   function downloadAllStoreJson(store) { triggerDownload(`neon_nxt_backup_all_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(store, null, 2), 'application/json;charset=utf-8'); }
-  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 41, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
+  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 42, singleProject: true, operatorName: store.operatorName || '', cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
 
   function downloadMarkdown(store, project, plan, modules, timelineItems) {
     const cfg = project.config, cu = plan.culture, isFormula = project.plate.printFormulaMode !== false;
-    const md = [`# ${project.projectName}`, `> 日期：${new Date().toLocaleDateString('zh-CN')} | 仪器：Invitrogen™ Neon™ NxT (${cfg.tipSize} µL)\n`];
+    const md = [`# ${project.projectName}`, `> ${opPrefix(store)}日期：${new Date().toLocaleDateString('zh-CN')} | 仪器：Invitrogen™ Neon™ NxT (${cfg.tipSize} µL)\n`];
     if (modules.summary) md.push('## 一、总览', `- ${plan.metrics.totalRxns} 管（KO ${plan.metrics.koCount} / KI ${plan.metrics.kiCount}）｜Buffer：${plan.usedBuffers.join('、')}｜${plan.eBufferName} × ${plan.metrics.tubeCount} 管`, `- ${project.plate.format} 孔板 × ${cu.plateCount} 块 (${cu.wellVol_uL} µL/孔，配 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${cu.additiveName}` : ''})\n`);
     if (modules.supplies) { md.push('## 物资速备清单'); plan.supplies.forEach(s => md.push(`- [ ] ${s}`)); md.push(''); }
     if (modules.tables) {
@@ -147,8 +148,7 @@
       if (v && v.params.size > 1 && it.paramsText) diffs.push(it.paramsText);
       if (v && v.cells.size > 1 && it.cellsPer10uL) diffs.push(`${it.cellsPer10uL}万`);
       if (v && v.donors.size > 1 && it.editType === 'KI' && it.donorFinal_uM) diffs.push(`${it.donorFinal_uM}µM`);
-      const lbl = diffs.length ? `${base} [${diffs.join(' · ')}]` : base;
-      return { key: it.comboKey || lbl, label: lbl };
+      return { key: it.comboKey || (diffs.length ? `${base} [${diffs.join(' · ')}]` : base), label: diffs.length ? `${base} [${diffs.join(' · ')}]` : base };
     };
     Object.values(project.plate.assignments || {}).forEach(it => {
       if (!it) return;
@@ -160,60 +160,43 @@
     return { getStyle: it => map.get(keyAndLabel(it).key) || pal[0], legend };
   }
 
-  function buildPlateSvg(project, plan) {
+  function buildPlateSvg(project, plan, store) {
     const pl = project.plate, meta = E.PLATE_FORMATS[pl.format] || E.PLATE_FORMATS[12], { getStyle, legend } = getPlateColorMap(project);
-    const pCount = plan.culture.plateCount || 1;
-    const cellW = pl.format == 96 ? 78 : pl.format == 48 ? 104 : 138, cellH = pl.format == 96 ? 56 : 74, padX = 48, gap = 8;
-    const plateH = 26 + meta.rows * (cellH + gap), plateGap = 30;
-    const W = Math.max(660, padX + meta.cols * (cellW + gap) + 24);
+    const pCount = plan.culture.plateCount || 1, cellW = pl.format == 96 ? 78 : pl.format == 48 ? 104 : 138, cellH = pl.format == 96 ? 56 : 74, padX = 48, gap = 8;
+    const plateH = 26 + meta.rows * (cellH + gap), plateGap = 30, W = Math.max(660, padX + meta.cols * (cellW + gap) + 24);
     const perRow = legend.some(l => l.label.length > 26) ? 2 : 3, lRows = Math.max(1, Math.ceil(legend.length / perRow));
     const H = 64 + pCount * plateH + (pCount - 1) * plateGap + 24 + lRows * 20 + 28;
     const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-family:-apple-system,PingFang SC,sans-serif;background:#fff;"><rect width="${W}" height="${H}" fill="#fff"/>`];
     parts.push(`<text x="20" y="28" font-size="16" font-weight="700" fill="#16203a">${esc(project.projectName)} — ${pl.format} 孔板 × ${pCount} 块 (${pl.wellVol_uL} µL/孔)</text>`);
-    parts.push(`<text x="20" y="46" font-size="11" fill="#5b6782">Neon™ NxT ${project.config.tipSize} µL ｜ ${esc(plan.usedBuffers.join(' / '))}${plan.culture.additiveEnabled ? ` ｜ ${esc(plan.culture.additiveName)} ${plan.culture.additiveFinal_uM} µM` : ''}</text>`);
-
+    parts.push(`<text x="20" y="46" font-size="11" fill="#5b6782">${esc(opPrefix(store))}Neon™ NxT ${project.config.tipSize} µL ｜ ${esc(plan.usedBuffers.join(' / '))}${plan.culture.additiveEnabled ? ` ｜ ${esc(plan.culture.additiveName)} ${plan.culture.additiveFinal_uM} µM` : ''}</text>`);
     for (let p = 1; p <= pCount; p++) {
-      const py = 64 + (p - 1) * (plateH + plateGap);
-      const pName = (pl.plateNames && pl.plateNames[p - 1]) || `板 ${p}`;
+      const py = 64 + (p - 1) * (plateH + plateGap), pName = (pl.plateNames && pl.plateNames[p - 1]) || `板 ${p}`, gridTop = py + 24;
       if (pCount > 1) parts.push(`<text x="20" y="${py + 8}" font-size="12" font-weight="700" fill="#2f54eb">${esc(pName)} (P${p})</text>`);
-      const gridTop = py + 24;
       for (let c = 1; c <= meta.cols; c++) parts.push(`<text x="${padX + (c - 1) * (cellW + gap) + cellW / 2}" y="${gridTop - 6}" text-anchor="middle" font-size="11" font-weight="700" fill="#5b6782">${c}</text>`);
       for (let r = 0; r < meta.rows; r++) {
         const ch = String.fromCharCode(65 + r), y = gridTop + r * (cellH + gap);
         parts.push(`<text x="26" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#5b6782">${ch}</text>`);
         for (let c = 1; c <= meta.cols; c++) {
-          const shortK = `${ch}${c}`, k = pCount > 1 ? `P${p}-${shortK}` : shortK;
-          const x = padX + (c - 1) * (cellW + gap), it = pl.assignments[k];
+          const shortK = `${ch}${c}`, k = pCount > 1 ? `P${p}-${shortK}` : shortK, x = padX + (c - 1) * (cellW + gap), it = pl.assignments[k];
           if (it) {
             const st = getStyle(it), lbl = it.label.slice(0, 14), sub = (it.type === 'untreated' ? 'Untreated' : `${it.editType} · ${it.editType === 'KI' ? it.donorName : it.sgrnaName}`).slice(0, 17);
             parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="${st.bg}" stroke="${st.border}" stroke-width="2"/><text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10" font-weight="700" fill="${st.text}" opacity="0.75">${shortK}</text><text x="${x + cellW / 2}" y="${y + cellH / 2 + 3}" text-anchor="middle" font-size="11" font-weight="700" fill="${st.text}">${esc(lbl)}</text><text x="${x + cellW / 2}" y="${y + cellH - 10}" text-anchor="middle" font-size="9.5" fill="${st.text}">${esc(sub)}</text>`);
-          } else {
-            parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="#f4f6fb" stroke="#d5deef" stroke-dasharray="4 3"/><text x="${x + cellW / 2}" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="10" fill="#94a3b8">${shortK}</text>`);
-          }
+          } else { parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="#f4f6fb" stroke="#d5deef" stroke-dasharray="4 3"/><text x="${x + cellW / 2}" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="10" fill="#94a3b8">${shortK}</text>`); }
         }
       }
     }
-
     const baseLy = 64 + pCount * plateH + (pCount - 1) * plateGap + 18, colW = Math.floor((W - 40) / perRow);
     legend.forEach((l, i) => parts.push(`<rect x="${20 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20 - 10}" width="12" height="12" rx="3" fill="${l.style.bg}" stroke="${l.style.border}"/><text x="${37 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20}" font-size="10.5" font-weight="600" fill="#16203a">${esc(l.label.slice(0, 38))}</text>`));
     parts.push(`<text x="${W - 20}" y="${H - 12}" text-anchor="end" font-size="11" fill="#64748b">Created by <tspan font-size="14" font-style="italic" font-weight="600" fill="#16203a" style="font-family:Baskerville,Didot,Georgia,serif;letter-spacing:0.04em;">Cambridge</tspan> · Powered by Gemini 4</text></svg>`);
     return { svg: parts.join(''), width: W, height: H };
   }
 
-  function downloadPlateSvg(project, plan) { triggerDownload(safeName(project, 'plate', 'svg'), buildPlateSvg(project, plan).svg, 'image/svg+xml;charset=utf-8'); }
-  function downloadPlatePng(project, plan, onDone) {
-    const { svg, width, height } = buildPlateSvg(project, plan), img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
-    img.onload = () => {
-      const canvas = document.createElement('canvas'); canvas.width = width * 2; canvas.height = height * 2;
-      const ctx = canvas.getContext('2d'); ctx.scale(2, 2); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0); URL.revokeObjectURL(url);
-      canvas.toBlob(blob => { if (blob) { triggerDownload(safeName(project, 'plate', 'png'), blob, 'image/png'); if (onDone) onDone(); } }, 'image/png');
-    };
+  function downloadPlateSvg(project, plan, store) { triggerDownload(safeName(project, 'plate', 'svg'), buildPlateSvg(project, plan, store).svg, 'image/svg+xml;charset=utf-8'); }
+  function downloadPlatePng(project, plan, onDone, store) {
+    const { svg, width, height } = buildPlateSvg(project, plan, store), img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    img.onload = () => { const c = document.createElement('canvas'); c.width = width * 2; c.height = height * 2; const ctx = c.getContext('2d'); ctx.scale(2, 2); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); ctx.drawImage(img, 0, 0); URL.revokeObjectURL(url); c.toBlob(b => { if (b) { triggerDownload(safeName(project, 'plate', 'png'), b, 'image/png'); if (onDone) onDone(); } }, 'image/png'); };
     img.src = url;
   }
 
-  global.NeonExporters = {
-    getKeySummaryRows, printKeySummary, copyKeySummaryTable, downloadKeySummaryCsv, downloadFullCsv,
-    downloadAllStoreJson, downloadProjectJson, downloadMarkdown, getPlateColorMap, buildPlateSvg, downloadPlateSvg, downloadPlatePng
-  };
+  global.NeonExporters = { getKeySummaryRows, printKeySummary, copyKeySummaryTable, downloadKeySummaryCsv, downloadFullCsv, downloadAllStoreJson, downloadProjectJson, downloadMarkdown, getPlateColorMap, buildPlateSvg, downloadPlateSvg, downloadPlatePng };
 })(window);

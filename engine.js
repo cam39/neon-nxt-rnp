@@ -114,7 +114,7 @@
   function createDefaultProject(name = 'THP-1 RNP 电转方案', sharedCells, sharedReagents) {
     const c0 = (sharedCells && sharedCells[0]) || OFFICIAL_CELL_PRESETS[0], r = sharedReagents || createDefaultReagents();
     return {
-      id: uid('proj'), version: 41, projectName: name, activeStep: 1, viewMode: 'cards', benchMode: false,
+      id: uid('proj'), version: 42, projectName: name, activeStep: 1, viewMode: 'cards', benchMode: false,
       config: {
         tipSize: 10, mixTubeType: '0.6 mL EP 管', tubeSplitMode: 'strict',
         cas9Final_uM: 1.55, sgFinal_uM: 1.83, donorFinal_uM: 3.0,
@@ -124,7 +124,7 @@
       samples: [makeSample({ id: 'smp_1', label: `${c0.name} #1`, editType: 'KO', cas9Id: r.cas9[0]?.id, sgrnaId: r.sgrnas[0]?.id, donorId: r.donors[0]?.id }, c0, 3)],
       runOrderIds: [], sublineConcs: {},
       plate: { format: 12, wellVol_uL: 1000, plateCount: 1, plateNames: ['板 1'], colorBy: 'combo', includeUntreated: true, syncWithOrder: true, fillDir: 'row', printFormulaMode: true, assignments: {}, customLayout: false },
-      protocol: { checks: {}, customNotes: {}, customTimeline: [] }, outcomes: {}, usageHistory: []
+      protocol: { checks: {}, customNotes: {}, customTimeline: [], timelineCustom: false }, outcomes: {}, usageHistory: []
     };
   }
 
@@ -149,6 +149,8 @@
     };
     if (!Array.isArray(p.plate.plateNames)) p.plate.plateNames = ['板 1'];
     if (p.plate.printFormulaMode === undefined) p.plate.printFormulaMode = true;
+    if (!Array.isArray(p.protocol.customTimeline)) p.protocol.customTimeline = [];
+    p.protocol.timelineCustom = !!p.protocol.timelineCustom;
     p.samples = (p.samples || def.samples).map(s => makeSample(s, findById(cells, s.cellId) || cells[0], p.config.donorFinal_uM));
     return p;
   }
@@ -163,13 +165,13 @@
           const reagents = normalizeReagents(parsed.reagents);
           const projects = parsed.projects.map(p => normalizeProject(p, cells, reagents));
           const activeProjectId = projects.some(x => x.id === parsed.activeProjectId) ? parsed.activeProjectId : projects[0].id;
-          return { version: 41, theme: parsed.theme || 'light', activeProjectId, cells, reagents, projects };
+          return { version: 42, theme: parsed.theme || 'light', operatorName: typeof parsed.operatorName === 'string' ? parsed.operatorName : '', activeProjectId, cells, reagents, projects };
         }
       }
     } catch (e) {}
     const cells = JSON.parse(JSON.stringify(OFFICIAL_CELL_PRESETS)), reagents = createDefaultReagents();
     const first = createDefaultProject('THP-1 RNP 电转方案', cells, reagents);
-    return { version: 41, theme: 'light', activeProjectId: first.id, cells, reagents, projects: [first] };
+    return { version: 42, theme: 'light', operatorName: '', activeProjectId: first.id, cells, reagents, projects: [first] };
   }
 
   function saveStore(store) { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
