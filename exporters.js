@@ -32,7 +32,6 @@
     return { headers, rows };
   }
 
-  // 修复 iOS Safari (iPhone/iPad) 异步 window.print() 竞态：绝不在调用后立刻移除 print-key-only
   function exitKeySummaryPreview() {
     document.body.classList.remove('print-key-only');
     window.removeEventListener('afterprint', exitKeySummaryPreview);
@@ -41,10 +40,10 @@
   function printKeySummary(project, plan) {
     const mount = document.getElementById('printKeySummaryMount');
     if (!mount) return;
-    const { headers, rows } = getKeySummaryRows(project, plan);
+    const { headers, rows } = getKeySummaryRows(project, plan), cu = plan.culture;
     mount.innerHTML = `
       <div class="key-print-bar no-print">
-        <div style="font-size:12.5px;"><strong>单页关键参数汇总表预览</strong>（专为手机 / 平板 / 电脑打印优化，绝不混入其他页）</div>
+        <div style="font-size:12.5px;"><strong>单页关键参数汇总表预览</strong>（专为手机 / 平板 / 电脑打印优化）</div>
         <div style="display:flex;gap:8px;">
           <button class="btn btn-primary btn-sm" id="btnDoKeyPrintNow">立即打印 / 存 PDF</button>
           <button class="btn btn-sm" id="btnExitKeyPrint">✕ 返回工作台</button>
@@ -52,7 +51,7 @@
       </div>
       <div style="margin-bottom:8px;">
         <h2 style="margin:0 0 3px;font-size:13.5pt;">${esc(project.projectName)} — 关键实验参数汇总表</h2>
-        <div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 (${plan.culture.wellVol_uL} µL/孔)</div>
+        <div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 × ${cu.plateCount} 块 (${cu.wellVol_uL} µL/孔)</div>
       </div>
       <div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
     document.getElementById('btnDoKeyPrintNow').onclick = () => window.print();
@@ -88,18 +87,18 @@
     plan.cas9MasterMixes.forEach(p => out.push([p.cas9Name, p.buffer, p.stockUl, p.bufUl]));
     out.push([], ['RNP 组装', 'Buffer', '取Cas9悬液(uL)', '加sgRNA(uL)']);
     plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl]));
-    out.push([], ['细胞/亚株', 'Buffer', '计划/10uL', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
-    plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
+    out.push([], ['细胞/亚株', 'Buffer', '计划/10uL', '总细胞(x10^6)', '吸取公式', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
+    plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.totalCellsM, `${cg.totalCellsM}/C mL`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
     triggerDownload(safeName(project, 'full', 'csv'), '\uFEFF' + out.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv;charset=utf-8');
   }
 
   function downloadAllStoreJson(store) { triggerDownload(`neon_nxt_backup_all_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(store, null, 2), 'application/json;charset=utf-8'); }
-  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 40, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
+  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 41, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
 
   function downloadMarkdown(store, project, plan, modules, timelineItems) {
-    const cfg = project.config, cu = plan.culture;
+    const cfg = project.config, cu = plan.culture, isFormula = project.plate.printFormulaMode !== false;
     const md = [`# ${project.projectName}`, `> 日期：${new Date().toLocaleDateString('zh-CN')} | 仪器：Invitrogen™ Neon™ NxT (${cfg.tipSize} µL)\n`];
-    if (modules.summary) md.push('## 一、总览', `- ${plan.metrics.totalRxns} 管（KO ${plan.metrics.koCount} / KI ${plan.metrics.kiCount}）｜Buffer：${plan.usedBuffers.join('、')}｜${plan.eBufferName} × ${plan.metrics.tubeCount} 管`, `- ${project.plate.format} 孔板 (${cu.wellVol_uL} µL/孔，配 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${cu.additiveName}` : ''})\n`);
+    if (modules.summary) md.push('## 一、总览', `- ${plan.metrics.totalRxns} 管（KO ${plan.metrics.koCount} / KI ${plan.metrics.kiCount}）｜Buffer：${plan.usedBuffers.join('、')}｜${plan.eBufferName} × ${plan.metrics.tubeCount} 管`, `- ${project.plate.format} 孔板 × ${cu.plateCount} 块 (${cu.wellVol_uL} µL/孔，配 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${cu.additiveName}` : ''})\n`);
     if (modules.supplies) { md.push('## 物资速备清单'); plan.supplies.forEach(s => md.push(`- [ ] ${s}`)); md.push(''); }
     if (modules.tables) {
       md.push('## 二、Cas9 总 Mix 与 RNP 组装（室温 10–20 min）', '| Buffer | 加 Cas9 原液 | 加 Buffer |', '| :--- | :--- | :--- |');
@@ -108,7 +107,11 @@
       plan.rnpMixes.forEach(m => md.push(`| ${m.sgrnaName} | ${m.buffer} | ${m.cas9SubMixUl} µL | ${m.sgWorkMixUl} µL | ${m.branches.map(br => `${br.labels.join('/')}：${br.rnpVolUl}µL RNP${br.editType === 'KI' ? `+${br.donorVolUl}µL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}µL补液` : '')}+${br.cellVolUl}µL细胞`).join('；')} |`));
       md.push('');
     }
-    if (modules.protocol) { md.push('## 三、细胞离心与重悬', '| 细胞/亚株 | Buffer | 吸取离心 | 洗后重悬 | 每管加细胞 |', '| :--- | :--- | :--- | :--- | :--- |'); plan.cellGroups.forEach(cg => md.push(`| ${cg.cellName} | ${cg.buffer} | ${cg.harvestText} | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |`)); md.push(''); }
+    if (modules.protocol) {
+      md.push('## 三、细胞离心与重悬', isFormula ? '| 细胞/亚株 | Buffer | 总细胞 | 现场速算 (C: ×10⁶/mL) | 洗后重悬 | 每管加细胞 |' : '| 细胞/亚株 | Buffer | 吸取离心 | 洗后重悬 | 每管加细胞 |', isFormula ? '| :--- | :--- | :--- | :--- | :--- | :--- |' : '| :--- | :--- | :--- | :--- | :--- |');
+      plan.cellGroups.forEach(cg => md.push(isFormula ? `| ${cg.cellName} | ${cg.buffer} | ${cg.totalCellsText} | ${cg.totalCellsM} ÷ C = ____ mL (${cg.lookupText}) | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |` : `| ${cg.cellName} | ${cg.buffer} | ${cg.harvestText} | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |`));
+      md.push('');
+    }
     if (modules.order) { const { headers, rows } = getKeySummaryRows(project, plan); md.push('## 四、上样顺序与关键参数', `| ${headers.join(' | ')} |`, `| ${headers.map(() => ':---').join(' | ')} |`); rows.forEach(r => md.push(`| ${r.join(' | ')} |`)); md.push(''); }
     if (modules.timeline) { md.push('## 五、电转后细胞培养与检测时间线'); timelineItems.forEach(t => md.push(`- [ ] **${t.time}**：${t.text}`)); md.push(''); }
     const arch = [];
@@ -159,28 +162,39 @@
 
   function buildPlateSvg(project, plan) {
     const pl = project.plate, meta = E.PLATE_FORMATS[pl.format] || E.PLATE_FORMATS[12], { getStyle, legend } = getPlateColorMap(project);
-    const cellW = pl.format == 96 ? 78 : pl.format == 48 ? 104 : 138, cellH = pl.format == 96 ? 56 : 74, padX = 48, padY = 66, gap = 8;
+    const pCount = plan.culture.plateCount || 1;
+    const cellW = pl.format == 96 ? 78 : pl.format == 48 ? 104 : 138, cellH = pl.format == 96 ? 56 : 74, padX = 48, gap = 8;
+    const plateH = 26 + meta.rows * (cellH + gap), plateGap = 30;
     const W = Math.max(660, padX + meta.cols * (cellW + gap) + 24);
-    const perRow = legend.some(l => l.label.length > 26) ? 2 : 3;
-    const lRows = Math.max(1, Math.ceil(legend.length / perRow)), H = padY + meta.rows * (cellH + gap) + 34 + lRows * 20 + 28;
+    const perRow = legend.some(l => l.label.length > 26) ? 2 : 3, lRows = Math.max(1, Math.ceil(legend.length / perRow));
+    const H = 64 + pCount * plateH + (pCount - 1) * plateGap + 24 + lRows * 20 + 28;
     const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-family:-apple-system,PingFang SC,sans-serif;background:#fff;"><rect width="${W}" height="${H}" fill="#fff"/>`];
-    parts.push(`<text x="20" y="28" font-size="16" font-weight="700" fill="#16203a">${esc(project.projectName)} — ${pl.format} 孔板排布 (${pl.wellVol_uL} µL/孔)</text>`);
+    parts.push(`<text x="20" y="28" font-size="16" font-weight="700" fill="#16203a">${esc(project.projectName)} — ${pl.format} 孔板 × ${pCount} 块 (${pl.wellVol_uL} µL/孔)</text>`);
     parts.push(`<text x="20" y="46" font-size="11" fill="#5b6782">Neon™ NxT ${project.config.tipSize} µL ｜ ${esc(plan.usedBuffers.join(' / '))}${plan.culture.additiveEnabled ? ` ｜ ${esc(plan.culture.additiveName)} ${plan.culture.additiveFinal_uM} µM` : ''}</text>`);
-    for (let c = 1; c <= meta.cols; c++) parts.push(`<text x="${padX + (c - 1) * (cellW + gap) + cellW / 2}" y="${padY - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="#5b6782">${c}</text>`);
-    for (let r = 0; r < meta.rows; r++) {
-      const ch = String.fromCharCode(65 + r), y = padY + r * (cellH + gap);
-      parts.push(`<text x="26" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#5b6782">${ch}</text>`);
-      for (let c = 1; c <= meta.cols; c++) {
-        const k = `${ch}${c}`, x = padX + (c - 1) * (cellW + gap), it = pl.assignments[k];
-        if (it) {
-          const st = getStyle(it), lbl = it.label.slice(0, 14), sub = (it.type === 'untreated' ? 'Untreated' : `${it.editType} · ${it.editType === 'KI' ? it.donorName : it.sgrnaName}`).slice(0, 17);
-          parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="${st.bg}" stroke="${st.border}" stroke-width="2"/><text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10" font-weight="700" fill="${st.text}" opacity="0.75">${k}</text><text x="${x + cellW / 2}" y="${y + cellH / 2 + 3}" text-anchor="middle" font-size="11" font-weight="700" fill="${st.text}">${esc(lbl)}</text><text x="${x + cellW / 2}" y="${y + cellH - 10}" text-anchor="middle" font-size="9.5" fill="${st.text}">${esc(sub)}</text>`);
-        } else {
-          parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="#f4f6fb" stroke="#d5deef" stroke-dasharray="4 3"/><text x="${x + cellW / 2}" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="10" fill="#94a3b8">${k}</text>`);
+
+    for (let p = 1; p <= pCount; p++) {
+      const py = 64 + (p - 1) * (plateH + plateGap);
+      const pName = (pl.plateNames && pl.plateNames[p - 1]) || `板 ${p}`;
+      if (pCount > 1) parts.push(`<text x="20" y="${py + 8}" font-size="12" font-weight="700" fill="#2f54eb">${esc(pName)} (P${p})</text>`);
+      const gridTop = py + 24;
+      for (let c = 1; c <= meta.cols; c++) parts.push(`<text x="${padX + (c - 1) * (cellW + gap) + cellW / 2}" y="${gridTop - 6}" text-anchor="middle" font-size="11" font-weight="700" fill="#5b6782">${c}</text>`);
+      for (let r = 0; r < meta.rows; r++) {
+        const ch = String.fromCharCode(65 + r), y = gridTop + r * (cellH + gap);
+        parts.push(`<text x="26" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#5b6782">${ch}</text>`);
+        for (let c = 1; c <= meta.cols; c++) {
+          const shortK = `${ch}${c}`, k = pCount > 1 ? `P${p}-${shortK}` : shortK;
+          const x = padX + (c - 1) * (cellW + gap), it = pl.assignments[k];
+          if (it) {
+            const st = getStyle(it), lbl = it.label.slice(0, 14), sub = (it.type === 'untreated' ? 'Untreated' : `${it.editType} · ${it.editType === 'KI' ? it.donorName : it.sgrnaName}`).slice(0, 17);
+            parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="${st.bg}" stroke="${st.border}" stroke-width="2"/><text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10" font-weight="700" fill="${st.text}" opacity="0.75">${shortK}</text><text x="${x + cellW / 2}" y="${y + cellH / 2 + 3}" text-anchor="middle" font-size="11" font-weight="700" fill="${st.text}">${esc(lbl)}</text><text x="${x + cellW / 2}" y="${y + cellH - 10}" text-anchor="middle" font-size="9.5" fill="${st.text}">${esc(sub)}</text>`);
+          } else {
+            parts.push(`<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="10" fill="#f4f6fb" stroke="#d5deef" stroke-dasharray="4 3"/><text x="${x + cellW / 2}" y="${y + cellH / 2 + 4}" text-anchor="middle" font-size="10" fill="#94a3b8">${shortK}</text>`);
+          }
         }
       }
     }
-    const baseLy = padY + meta.rows * (cellH + gap) + 22, colW = Math.floor((W - 40) / perRow);
+
+    const baseLy = 64 + pCount * plateH + (pCount - 1) * plateGap + 18, colW = Math.floor((W - 40) / perRow);
     legend.forEach((l, i) => parts.push(`<rect x="${20 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20 - 10}" width="12" height="12" rx="3" fill="${l.style.bg}" stroke="${l.style.border}"/><text x="${37 + (i % perRow) * colW}" y="${baseLy + Math.floor(i / perRow) * 20}" font-size="10.5" font-weight="600" fill="#16203a">${esc(l.label.slice(0, 38))}</text>`));
     parts.push(`<text x="${W - 20}" y="${H - 12}" text-anchor="end" font-size="11" fill="#64748b">Created by <tspan font-size="14" font-style="italic" font-weight="600" fill="#16203a" style="font-family:Baskerville,Didot,Georgia,serif;letter-spacing:0.04em;">Cambridge</tspan> · Powered by Gemini 4</text></svg>`);
     return { svg: parts.join(''), width: W, height: H };

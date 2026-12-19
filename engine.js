@@ -71,6 +71,7 @@
     { bg: '#e2e8f0', border: '#475569', text: '#1e293b' }
   ];
   const UNTREATED_STYLE = { bg: '#f4f6f9', border: '#cbd5e1', text: '#64748b' };
+  const CONC_ANCHORS = [1, 2, 5, 10, 12.5, 15];
 
   const round = (v, d = 2) => { if (!Number.isFinite(v)) return 0; const f = Math.pow(10, d); return Math.round(v * f) / f; };
   const cas9MgToUm = (mg, mw = 161.3) => (!mg || !mw) ? 0 : (Number(mg) * 1000) / Number(mw);
@@ -79,6 +80,13 @@
   const calcDsReconstituteVol = (totalNg, concNgUl) => { const n = Number(totalNg) || 0, c = Number(concNgUl) || 0; return (n > 0 && c > 0) ? round(n / c, 2) : 0; };
   const uid = p => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const findById = (list, id) => (list || []).find(x => x.id === id) || (list && list[0]) || null;
+
+  function buildLookupText(totalM) {
+    return CONC_ANCHORS.map(c => {
+      const ml = totalM / c;
+      return `${c}→${ml >= 1 ? round(ml, 2) + 'mL' : Math.round(ml * 1000) + 'µL'}`;
+    }).join(' · ');
+  }
 
   function createDefaultReagents() {
     return {
@@ -93,30 +101,20 @@
     return {
       id: ov.id || uid('smp'),
       label: ov.label || `${cell.name}${ov.subline ? ' ' + ov.subline : ''} #1`,
-      customLabel: !!ov.customLabel,
-      cellId: ov.cellId || cell.id,
-      subline: (ov.subline || '').trim(),
-      editType: et,
-      buffer: ov.buffer || (et === 'KI' ? 'GE Buffer' : 'Buffer R'),
-      bufferManual: !!ov.bufferManual,
-      voltage: ov.voltage ?? cell.voltage,
-      width: ov.width ?? cell.width,
-      pulses: ov.pulses ?? cell.pulses,
+      customLabel: !!ov.customLabel, cellId: ov.cellId || cell.id, subline: (ov.subline || '').trim(),
+      editType: et, buffer: ov.buffer || (et === 'KI' ? 'GE Buffer' : 'Buffer R'), bufferManual: !!ov.bufferManual,
+      voltage: ov.voltage ?? cell.voltage, width: ov.width ?? cell.width, pulses: ov.pulses ?? cell.pulses,
       cellsPer10uL: ov.cellsPer10uL ?? cell.cellsPer10uL,
-      cas9Id: ov.cas9Id || 'cas9_1',
-      sgrnaId: ov.sgrnaId || 'sg_1',
-      donorId: ov.donorId || 'dn_1',
+      cas9Id: ov.cas9Id || 'cas9_1', sgrnaId: ov.sgrnaId || 'sg_1', donorId: ov.donorId || 'dn_1',
       donorFinal_uM: (ov.donorFinal_uM !== undefined && ov.donorFinal_uM !== '') ? Number(ov.donorFinal_uM) : defaultDonorFinal,
-      rnpScale: ov.rnpScale ?? 1,
-      replicates: ov.replicates || 1,
-      note: ov.note || ''
+      rnpScale: ov.rnpScale ?? 1, replicates: ov.replicates || 1, note: ov.note || ''
     };
   }
 
   function createDefaultProject(name = 'THP-1 RNP 电转方案', sharedCells, sharedReagents) {
     const c0 = (sharedCells && sharedCells[0]) || OFFICIAL_CELL_PRESETS[0], r = sharedReagents || createDefaultReagents();
     return {
-      id: uid('proj'), version: 40, projectName: name, activeStep: 1, viewMode: 'cards', benchMode: false,
+      id: uid('proj'), version: 41, projectName: name, activeStep: 1, viewMode: 'cards', benchMode: false,
       config: {
         tipSize: 10, mixTubeType: '0.6 mL EP 管', tubeSplitMode: 'strict',
         cas9Final_uM: 1.55, sgFinal_uM: 1.83, donorFinal_uM: 3.0,
@@ -125,7 +123,7 @@
       },
       samples: [makeSample({ id: 'smp_1', label: `${c0.name} #1`, editType: 'KO', cas9Id: r.cas9[0]?.id, sgrnaId: r.sgrnas[0]?.id, donorId: r.donors[0]?.id }, c0, 3)],
       runOrderIds: [], sublineConcs: {},
-      plate: { format: 12, wellVol_uL: 1000, colorBy: 'combo', includeUntreated: true, syncWithOrder: true, fillDir: 'row', assignments: {}, customLayout: false },
+      plate: { format: 12, wellVol_uL: 1000, plateCount: 1, plateNames: ['板 1'], colorBy: 'combo', includeUntreated: true, syncWithOrder: true, fillDir: 'row', printFormulaMode: true, assignments: {}, customLayout: false },
       protocol: { checks: {}, customNotes: {}, customTimeline: [] }, outcomes: {}, usageHistory: []
     };
   }
@@ -149,6 +147,8 @@
       sublineConcs: { ...(raw?.sublineConcs || {}) },
       runOrderIds: Array.isArray(raw?.runOrderIds) ? raw.runOrderIds : []
     };
+    if (!Array.isArray(p.plate.plateNames)) p.plate.plateNames = ['板 1'];
+    if (p.plate.printFormulaMode === undefined) p.plate.printFormulaMode = true;
     p.samples = (p.samples || def.samples).map(s => makeSample(s, findById(cells, s.cellId) || cells[0], p.config.donorFinal_uM));
     return p;
   }
@@ -163,13 +163,13 @@
           const reagents = normalizeReagents(parsed.reagents);
           const projects = parsed.projects.map(p => normalizeProject(p, cells, reagents));
           const activeProjectId = projects.some(x => x.id === parsed.activeProjectId) ? parsed.activeProjectId : projects[0].id;
-          return { version: 40, theme: parsed.theme || 'light', activeProjectId, cells, reagents, projects };
+          return { version: 41, theme: parsed.theme || 'light', activeProjectId, cells, reagents, projects };
         }
       }
     } catch (e) {}
     const cells = JSON.parse(JSON.stringify(OFFICIAL_CELL_PRESETS)), reagents = createDefaultReagents();
     const first = createDefaultProject('THP-1 RNP 电转方案', cells, reagents);
-    return { version: 40, theme: 'light', activeProjectId: first.id, cells, reagents, projects: [first] };
+    return { version: 41, theme: 'light', activeProjectId: first.id, cells, reagents, projects: [first] };
   }
 
   function saveStore(store) { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
@@ -182,7 +182,6 @@
     const baseCas9Final = Math.max(0.1, Number(cfg.cas9Final_uM) || 1.55), baseSgFinal = Math.max(0.1, Number(cfg.sgFinal_uM) || 1.83);
     const mixExtra = Math.max(0, Number(cfg.mixExtraRxn) || 0), cellExtra = Math.max(0, Number(cfg.cellExtraRxn) || 0);
 
-    // 库顺序索引（保证默认排序按用户录入/库顺序，而非字符串字母序）
     const bufRank = { 'Buffer R': 0, 'GE Buffer': 1, 'Buffer T': 2 };
     const sgRank = new Map(reagents.sgrnas.map((g, i) => [g.id, i]));
     const dnRank = new Map(reagents.donors.map((d, i) => [d.id, i]));
@@ -201,7 +200,6 @@
       const cellsPer10uL = Number(smp.cellsPer10uL) || (cell ? cell.cellsPer10uL : 20), rnpScale = Number(smp.rnpScale) > 0 ? Number(smp.rnpScale) : 1;
       const donorFinal_uM = smp.editType === 'KI' ? (Number(smp.donorFinal_uM) > 0 ? Number(smp.donorFinal_uM) : Number(cfg.donorFinal_uM) || 3) : 0;
       const buffer = smp.buffer || (smp.editType === 'KI' ? 'GE Buffer' : 'Buffer R');
-
       for (let r = 1; r <= reps; r++) {
         rawRxns.push({
           rxnId: `${smp.id}_r${r}`, sampleId: smp.id, sampleIndex: idx + 1, label: reps > 1 ? `${smp.label} (${r})` : smp.label,
@@ -216,7 +214,6 @@
       }
     });
 
-    // 自然顺序排序：Buffer -> sgRNA(库顺序) -> KO 先于 KI -> Donor(库顺序) -> 亚株(出现顺序) -> 样本顺序
     const defaultSorted = [...rawRxns].sort((a, b) => {
       const br = (bufRank[a.buffer] ?? 9) - (bufRank[b.buffer] ?? 9); if (br !== 0) return br;
       const sr = (sgRank.get(a.sgrnaId) ?? 999) - (sgRank.get(b.sgrnaId) ?? 999); if (sr !== 0) return sr;
@@ -225,28 +222,21 @@
       const cr = (subFirstRank.get(a.cellSubKey) ?? 999) - (subFirstRank.get(b.cellSubKey) ?? 999); if (cr !== 0) return cr;
       return a.sampleIndex - b.sampleIndex;
     });
-
     let sortedRxns = defaultSorted;
     if (Array.isArray(project.runOrderIds) && project.runOrderIds.length > 0) {
       const rank = new Map(project.runOrderIds.map((id, i) => [id, i]));
-      sortedRxns = [...defaultSorted].sort((a, b) => {
-        const ra = rank.has(a.rxnId) ? rank.get(a.rxnId) : 99999;
-        const rb = rank.has(b.rxnId) ? rank.get(b.rxnId) : 99999;
-        return ra !== rb ? ra - rb : 0;
-      });
+      sortedRxns = [...defaultSorted].sort((a, b) => (rank.has(a.rxnId) ? rank.get(a.rxnId) : 99999) - (rank.has(b.rxnId) ? rank.get(b.rxnId) : 99999));
     }
 
-    // 电转管分组策略：默认 strict（按细胞/亚株+载荷，零亚株交叉污染）；可选 save（按载荷跨亚株共用）
-    const isStrictTube = (cfg.tubeSplitMode || 'strict') !== 'save';
-    const tubeMap = new Map();
+    const isStrictTube = (cfg.tubeSplitMode || 'strict') !== 'save', tubeMap = new Map();
     sortedRxns.forEach((rxn, i) => {
       rxn.runOrder = i + 1;
-      const payloadKey = `${rxn.buffer}__${rxn.sgrnaId}__${rxn.editType === 'KI' ? rxn.donorId : 'KO'}`;
-      const gKey = isStrictTube ? `${rxn.cellSubKey}__${payloadKey}` : payloadKey;
+      const pKey = `${rxn.buffer}__${rxn.sgrnaId}__${rxn.editType === 'KI' ? rxn.donorId : 'KO'}`;
+      const gKey = isStrictTube ? `${rxn.cellSubKey}__${pKey}` : pKey;
       if (!tubeMap.has(gKey)) tubeMap.set(gKey, { key: gKey, tubeIndex: tubeMap.size + 1, cellDisplay: rxn.cellDisplay, buffer: rxn.buffer, sgrnaName: rxn.sgrnaName, donorName: rxn.donorName, editType: rxn.editType, rxns: [] });
       tubeMap.get(gKey).rxns.push(rxn); rxn.tubeIndex = tubeMap.get(gKey).tubeIndex;
     });
-    const tubes = Array.from(tubeMap.values()).map(t => ({ ...t, rxnCount: t.rxns.length, eBufferVol_mL: Number(cfg.tubeBufferVol_mL) || 2, exceedsLimit: t.rxnCount > (Number(cfg.tubeMaxUses) || 12) }));
+    const tubes = Array.from(tubeMap.values()).map(t => ({ ...t, rxnCount: t.rxns.length, eBufferVol_mL: Number(cfg.tubeBufferVol_mL) || 2, exceedsLimit: t.rxns.length > (Number(cfg.tubeMaxUses) || 12) }));
 
     sortedRxns.forEach(rxn => {
       if (rxn.editType !== 'KI' || !rxn.donorId) { rxn.donorVolUl = 0; return; }
@@ -263,7 +253,6 @@
 
     const cas9PoolMap = new Map(), sgNeed44Map = new Map(), molarRatios = [];
     let maxGlycerolPct = 0, minBufferPct = 100;
-
     const rnpMixes = Array.from(rnpMap.values()).map(grp => {
       const cas9 = findById(reagents.cas9, grp.cas9Id), sg = findById(reagents.sgrnas, grp.sgrnaId);
       const n = grp.rxns.length, effN = round(n + mixExtra, 2), scale = grp.rnpScale;
@@ -276,7 +265,6 @@
       const sgWorkPerRxnUl = sgWorkConc > 0 ? round(sgPmol / sgWorkConc, 2) : round(0.5 * scale * tipFactor, 2);
       const rnpPerRxnUl = round(cas9SubPerRxnUl + sgWorkPerRxnUl, 2);
       grp.rxns.forEach(r => { r.rnpVolUl = rnpPerRxnUl; r.cas9BufPerRxnUl = cas9BufPerRxnUl; });
-
       const cas9StockMixUl = round(cas9StockPerRxnUl * effN, 2), cas9BufMixUl = round(cas9BufPerRxnUl * effN, 2);
       const cas9SubMixUl = round(cas9StockMixUl + cas9BufMixUl, 2), sgWorkMixUl = round(sgWorkPerRxnUl * effN, 2);
       const poolKey = `${grp.cas9Id}__${grp.buffer}`;
@@ -285,7 +273,6 @@
       pool.rxnCount += n; pool.effRxnCount = round(pool.effRxnCount + effN, 2);
       pool.stockUl = round(pool.stockUl + cas9StockMixUl, 2); pool.bufUl = round(pool.bufUl + cas9BufMixUl, 2); pool.totalUl = round(pool.totalUl + cas9SubMixUl, 2);
       pool.sgNames.add(sg ? sg.name : 'sgRNA');
-
       sgNeed44Map.set(grp.sgrnaId, round((sgNeed44Map.get(grp.sgrnaId) || 0) + sgWorkMixUl, 2));
       const ratio = cas9Pmol > 0 ? round(sgPmol / cas9Pmol, 2) : 0;
       molarRatios.push({ label: `${sg?.name || 'sgRNA'} (${grp.buffer})`, ratio });
@@ -300,7 +287,6 @@
       if (!cellGroupMap.has(k)) cellGroupMap.set(k, { key: k, cellId: rxn.cellId, subline: rxn.subline, cellSubKey: rxn.cellSubKey, buffer: rxn.buffer, cellsPer10uL: rxn.cellsPer10uL, rxns: [] });
       cellGroupMap.get(k).rxns.push(rxn);
     });
-
     const highVoltageAlerts = [], bufTotalMap = new Map(), subConcs = project.sublineConcs || {};
     cas9MasterMixes.forEach(p => bufTotalMap.set(p.buffer, round((bufTotalMap.get(p.buffer) || 0) + p.bufUl, 2)));
 
@@ -314,13 +300,25 @@
         minBufferPct = Math.min(minBufferPct, ((cellVolPerRxnUl + r.padVolUl + (r.cas9BufPerRxnUl || 0)) / rxnTotalUl) * 100);
         if (r.voltage >= 1900 && r.buffer !== 'Buffer T') highVoltageAlerts.push(`${r.label} (${r.voltage}V)`);
       });
-      const totalCellsWan = round(grp.cellsPer10uL * tipFactor * 1.2 * effN, 2);
+      const cellsPer12uLWan = round(grp.cellsPer10uL * tipFactor * 1.2, 1);
+      const totalCellsWan = round(cellsPer12uLWan * effN, 2);
+      const totalCellsM = totalCellsWan / 100;
       const customConc = Number(subConcs[grp.cellSubKey]);
       const initConcM = customConc > 0 ? customConc : (cell && Number(cell.initConcM) > 0 ? Number(cell.initConcM) : 1.0);
-      const harvestVol_mL = (totalCellsWan * 1e4) / (initConcM * 1e6), harvestVol_uL = round(harvestVol_mL * 1000, 1);
+      const harvestVol_mL = totalCellsM / initConcM, harvestVol_uL = round(harvestVol_mL * 1000, 1);
       const totalBufUl = round(cellVolPerRxnUl * effN, 2);
       bufTotalMap.set(grp.buffer, round((bufTotalMap.get(grp.buffer) || 0) + totalBufUl, 2));
-      return { key: grp.key, cellId: grp.cellId, subline: grp.subline, cellSubKey: grp.cellSubKey, cellName: cell ? (grp.subline ? `${cell.name} (${grp.subline})` : cell.name) : '细胞', buffer: grp.buffer, cellsPer10uL: grp.cellsPer10uL, rxnCount: n, effRxnCount: effN, extraRxn: cellExtra, sampleIds: Array.from(new Set(rxns.map(r => r.sampleId))), totalCellsText: totalCellsWan >= 100 ? `${round(totalCellsWan / 100, 2)} × 10⁶` : `${round(totalCellsWan, 1)} × 10⁴`, initConcM, harvestText: harvestVol_uL >= 1000 ? `${round(harvestVol_mL, 2)} mL` : `${harvestVol_uL} µL`, totalBufUl, perRxnCellUl: cellVolPerRxnUl, groupCode: String.fromCharCode(65 + (idx % 26)) };
+      return {
+        key: grp.key, cellId: grp.cellId, subline: grp.subline, cellSubKey: grp.cellSubKey,
+        cellName: cell ? (grp.subline ? `${cell.name} (${grp.subline})` : cell.name) : '细胞',
+        buffer: grp.buffer, cellsPer10uL: grp.cellsPer10uL, cellsPer12uLWan, rxnCount: n, effRxnCount: effN, extraRxn: cellExtra,
+        sampleIds: Array.from(new Set(rxns.map(r => r.sampleId))),
+        totalCellsWan, totalCellsM: round(totalCellsM, 2),
+        totalCellsText: totalCellsWan >= 100 ? `${round(totalCellsM, 2)} × 10⁶` : `${round(totalCellsWan, 1)} × 10⁴`,
+        lookupText: buildLookupText(totalCellsM),
+        initConcM, harvestText: harvestVol_uL >= 1000 ? `${round(harvestVol_mL, 2)} mL` : `${harvestVol_uL} µL`,
+        totalBufUl, perRxnCellUl: cellVolPerRxnUl, groupCode: String.fromCharCode(65 + (idx % 26))
+      };
     });
 
     rnpMixes.forEach(mx => {
@@ -343,24 +341,24 @@
       stockDeductions.push({ category: 'sgrnas', id: sgId, name: g.name, useUl: stockTakeUl, remainingUl: g.remainingUl });
     });
     sortedRxns.forEach(r => { if (r.editType !== 'KI' || !r.donorId) return; const cur = donorAgg.get(r.donorId) || { rawUse: 0, count: 0 }; cur.rawUse = round(cur.rawUse + r.donorVolUl, 2); cur.count += 1; donorAgg.set(r.donorId, cur); });
-    donorAgg.forEach(({ rawUse, count }, id) => {
-      const d = findById(reagents.donors, id), useUl = round(rawUse + (count > 0 ? (rawUse / count) * mixExtra : 0), 2);
-      donorStatusMap.set(id, useUl); if (d) stockDeductions.push({ category: 'donors', id, name: d.name, useUl, remainingUl: d.remainingUl });
-    });
+    donorAgg.forEach(({ rawUse, count }, id) => { const d = findById(reagents.donors, id), useUl = round(rawUse + (count > 0 ? (rawUse / count) * mixExtra : 0), 2); donorStatusMap.set(id, useUl); if (d) stockDeductions.push({ category: 'donors', id, name: d.name, useUl, remainingUl: d.remainingUl }); });
 
-    const wellVol_uL = Number(project.plate.wellVol_uL) || PLATE_FORMATS[project.plate.format]?.defaultVol || 1000;
+    const fmtMeta = PLATE_FORMATS[project.plate.format] || PLATE_FORMATS[12];
+    const plateCap = fmtMeta.rows * fmtMeta.cols;
+    const wellVol_uL = Number(project.plate.wellVol_uL) || fmtMeta.defaultVol || 1000;
     const uniqueCellSubKeys = Array.from(new Set(sortedRxns.map(r => r.cellSubKey)));
     const uniqueCellMeta = uniqueCellSubKeys.map(k => {
       const rx = sortedRxns.find(r => r.cellSubKey === k), cell = findById(cells, rx.cellId);
       const customConc = Number(subConcs[k]);
       const initConcM = customConc > 0 ? customConc : (cell && Number(cell.initConcM) > 0 ? Number(cell.initConcM) : 1.0);
-      const cellsWan = rx.cellsPer10uL * tipFactor;
-      const takeUl = round((cellsWan * 1e4) / (initConcM * 1e6) * 1000, 1);
-      const addMedUl = round(Math.max(0, wellVol_uL - takeUl), 1);
-      return { key: k, cellId: rx.cellId, subline: rx.subline, cellName: rx.cellName, display: rx.cellDisplay, cellsWan, initConcM, takeUl, addMedUl };
+      const cellsWan = rx.cellsPer10uL * tipFactor, cellsM = cellsWan / 100;
+      const takeUl = round((cellsM / initConcM) * 1000, 1);
+      return { key: k, cellId: rx.cellId, subline: rx.subline, cellName: rx.cellName, display: rx.cellDisplay, cellsWan, cellsM: round(cellsM, 2), lookupText: buildLookupText(cellsM), initConcM, takeUl, addMedUl: round(Math.max(0, wellVol_uL - takeUl), 1) };
     });
 
     const totalWells = sortedRxns.length + (project.plate.includeUntreated ? uniqueCellMeta.length : 0);
+    const minPlates = Math.max(1, Math.ceil(totalWells / plateCap));
+    const plateCount = Math.max(minPlates, parseInt(project.plate.plateCount, 10) || 1);
     const totalMedium_mL = round((totalWells * wellVol_uL) / 1000, 2), prepMedium_mL = round(Math.max(totalMedium_mL * 1.2, totalMedium_mL + 0.5), 2);
     const additiveEnabled = cfg.additiveId && cfg.additiveId !== 'none';
     const additiveAdd_uL = additiveEnabled && Number(cfg.additiveStock_mM) > 0 ? round((Number(cfg.additiveFinal_uM) * prepMedium_mL) / Number(cfg.additiveStock_mM), 2) : 0;
@@ -383,22 +381,22 @@
       `无菌无酶水 (Nuclease-free water)：用于干粉溶解、稀释及补液`,
       `${cfg.mixTubeType || '0.6 mL EP 管'}：${totalRxns + rnpMixes.length + cas9MasterMixes.length} 个`,
       `无钙镁 PBS（洗涤细胞去除血清 RNase）`,
-      `${project.plate.format} 孔板 × 1 块，预热${cfg.antibioticTiming === 'immediate_0h' ? '含双抗' : '无双抗'}培养基 ${prepMedium_mL} mL${additiveEnabled ? ` + ${cfg.additiveName} ${additiveAdd_uL} µL` : ''}`
+      `${project.plate.format} 孔板 × ${plateCount} 块，预热${cfg.antibioticTiming === 'immediate_0h' ? '含双抗' : '无双抗'}培养基 ${prepMedium_mL} mL${additiveEnabled ? ` + ${cfg.additiveName} ${additiveAdd_uL} µL` : ''}`
     ];
 
     return {
       tipFactor, rxnTotalUl, aspirateUl, eBufferName, mixExtra, cellExtra,
       reactions: sortedRxns, tubes, cas9MasterMixes, rnpMixes, cellGroups, uniqueCellMeta,
       cas9UseMap, sgStatusMap, donorStatusMap, usedBuffers: Array.from(bufTotalMap.keys()),
-      culture: { totalWells, wellVol_uL, totalMedium_mL, prepMedium_mL, additiveEnabled, additiveName: cfg.additiveName, additiveStock_mM: cfg.additiveStock_mM, additiveFinal_uM: cfg.additiveFinal_uM, additiveAdd_uL, additiveWashout_h: cfg.additiveWashout_h, psAdd_uL_perWell: round(wellVol_uL / 100, 1) },
+      culture: { totalWells, plateCap, minPlates, plateCount, wellVol_uL, totalMedium_mL, prepMedium_mL, additiveEnabled, additiveName: cfg.additiveName, additiveStock_mM: cfg.additiveStock_mM, additiveFinal_uM: cfg.additiveFinal_uM, additiveAdd_uL, additiveWashout_h: cfg.additiveWashout_h, psAdd_uL_perWell: round(wellVol_uL / 100, 1) },
       supplies, stockDeductions, warnings,
-      metrics: { totalRxns, koCount: sortedRxns.filter(r => r.editType === 'KO').length, kiCount: sortedRxns.filter(r => r.editType === 'KI').length, tipCount: totalRxns, tubeCount: tubes.length, totalEBuffer_mL: round(tubes.length * (Number(cfg.tubeBufferVol_mL) || 2), 1), estTotalMin }
+      metrics: { totalRxns, koCount: sortedRxns.filter(r => r.editType === 'KO').length, kiCount: sortedRxns.filter(r => r.editType === 'KI').length, tipCount: totalRxns, tubeCount: tubes.length, plateCount, totalEBuffer_mL: round(tubes.length * (Number(cfg.tubeBufferVol_mL) || 2), 1), estTotalMin }
     };
   }
 
   global.NeonEngine = {
-    STORE_KEY, BUFFER_GUIDES, OFFICIAL_CELL_PRESETS, OFFICIAL_TROUBLESHOOTING, ADDITIVE_PRESETS, PLATE_FORMATS, CB_PALETTE, UNTREATED_STYLE,
-    round, cas9MgToUm, getActiveOligoConc, calcReconstituteVol, calcDsReconstituteVol, uid, findById,
+    STORE_KEY, BUFFER_GUIDES, OFFICIAL_CELL_PRESETS, OFFICIAL_TROUBLESHOOTING, ADDITIVE_PRESETS, PLATE_FORMATS, CB_PALETTE, UNTREATED_STYLE, CONC_ANCHORS,
+    round, cas9MgToUm, getActiveOligoConc, calcReconstituteVol, calcDsReconstituteVol, buildLookupText, uid, findById,
     createDefaultReagents, makeSample, createDefaultProject, normalizeReagents, normalizeProject, loadStore, saveStore, getActiveProject, computePlan
   };
 })(window);
