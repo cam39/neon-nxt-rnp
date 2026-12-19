@@ -17,13 +17,13 @@
 
   function getKeySummaryRows(project, plan) {
     const cu = plan.culture;
-    const headers = ['孔位', '顺序', '样本', '细胞系', '细胞/10µL', '策略', 'Buffer', 'Cas9', 'sgRNA', 'Donor', '电转参数', '单管体系 (12µL)', '添加剂'];
+    const headers = ['孔位', '顺序', '样本', '细胞/亚株', '细胞/10µL', '策略', 'Buffer', 'Cas9', 'sgRNA', 'Donor', '电转参数', '单管体系 (12µL)', '添加剂'];
     const rows = plan.reactions.map(r => {
       const mix = r.editType === 'KI'
         ? `RNP ${r.rnpVolUl}µL+Donor ${r.donorVolUl}µL+细胞 ${r.cellVolUl}µL`
         : (r.padVolUl > 0 ? `RNP ${r.rnpVolUl}µL+补液 ${r.padVolUl}µL+细胞 ${r.cellVolUl}µL` : `RNP ${r.rnpVolUl}µL+细胞 ${r.cellVolUl}µL`);
       return [
-        r.wellKey || '-', `#${r.runOrder}`, r.label, r.cellName, `${r.cellsPer10uL}×10⁴`, r.editType, r.buffer,
+        r.wellKey || '-', `#${r.runOrder}`, r.label, r.cellDisplay || r.cellName, `${r.cellsPer10uL}×10⁴`, r.editType, r.buffer,
         `${r.cas9Final_uM} µM`, `${r.sgrnaName} (${r.sgFinal_uM} µM)`,
         r.editType === 'KI' ? `${r.donorName} (${r.donorType === 'ssODN' ? r.donorFinal_uM + ' µM' : r.dsTargetNg + ' ng'})` : '-',
         r.paramsText, mix, cu.additiveEnabled ? `${cu.additiveName} ${cu.additiveFinal_uM}µM` : '无'
@@ -32,13 +32,36 @@
     return { headers, rows };
   }
 
+  // 修复 iOS Safari (iPhone/iPad) 异步 window.print() 竞态：绝不在调用后立刻移除 print-key-only
+  function exitKeySummaryPreview() {
+    document.body.classList.remove('print-key-only');
+    window.removeEventListener('afterprint', exitKeySummaryPreview);
+  }
+
   function printKeySummary(project, plan) {
     const mount = document.getElementById('printKeySummaryMount');
     if (!mount) return;
     const { headers, rows } = getKeySummaryRows(project, plan);
-    mount.innerHTML = `<div style="margin-bottom:8px;"><h2 style="margin:0 0 3px;font-size:13.5pt;">${esc(project.projectName)} — 关键实验参数汇总表</h2><div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 (${plan.culture.wellVol_uL} µL/孔)</div></div><div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    mount.innerHTML = `
+      <div class="key-print-bar no-print">
+        <div style="font-size:12.5px;"><strong>单页关键参数汇总表预览</strong>（专为手机 / 平板 / 电脑打印优化，绝不混入其他页）</div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary btn-sm" id="btnDoKeyPrintNow">立即打印 / 存 PDF</button>
+          <button class="btn btn-sm" id="btnExitKeyPrint">✕ 返回工作台</button>
+        </div>
+      </div>
+      <div style="margin-bottom:8px;">
+        <h2 style="margin:0 0 3px;font-size:13.5pt;">${esc(project.projectName)} — 关键实验参数汇总表</h2>
+        <div style="font-size:8.5pt;color:#334155;">日期：${new Date().toLocaleDateString('zh-CN')} ｜ Neon™ NxT (${project.config.tipSize} µL) ｜ ${plan.eBufferName} ${project.config.tubeBufferVol_mL} mL/管 × ${plan.metrics.tubeCount} 管 ｜ ${project.plate.format} 孔板 (${plan.culture.wellVol_uL} µL/孔)</div>
+      </div>
+      <div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    document.getElementById('btnDoKeyPrintNow').onclick = () => window.print();
+    document.getElementById('btnExitKeyPrint').onclick = exitKeySummaryPreview;
     document.body.classList.add('print-key-only');
-    setTimeout(() => { window.print(); document.body.classList.remove('print-key-only'); }, 120);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    window.removeEventListener('afterprint', exitKeySummaryPreview);
+    window.addEventListener('afterprint', exitKeySummaryPreview, { once: true });
+    requestAnimationFrame(() => setTimeout(() => window.print(), 220));
   }
 
   async function copyKeySummaryTable(project, plan) {
@@ -65,13 +88,13 @@
     plan.cas9MasterMixes.forEach(p => out.push([p.cas9Name, p.buffer, p.stockUl, p.bufUl]));
     out.push([], ['RNP 组装', 'Buffer', '取Cas9悬液(uL)', '加sgRNA(uL)']);
     plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl]));
-    out.push([], ['细胞系', 'Buffer', '计划/10uL', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
+    out.push([], ['细胞/亚株', 'Buffer', '计划/10uL', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
     plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
     triggerDownload(safeName(project, 'full', 'csv'), '\uFEFF' + out.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv;charset=utf-8');
   }
 
   function downloadAllStoreJson(store) { triggerDownload(`neon_nxt_backup_all_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(store, null, 2), 'application/json;charset=utf-8'); }
-  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 37, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
+  function downloadProjectJson(store, project) { triggerDownload(safeName(project, 'project', 'json'), JSON.stringify({ version: 40, singleProject: true, cells: store.cells, reagents: store.reagents, project }, null, 2), 'application/json;charset=utf-8'); }
 
   function downloadMarkdown(store, project, plan, modules, timelineItems) {
     const cfg = project.config, cu = plan.culture;
@@ -85,9 +108,9 @@
       plan.rnpMixes.forEach(m => md.push(`| ${m.sgrnaName} | ${m.buffer} | ${m.cas9SubMixUl} µL | ${m.sgWorkMixUl} µL | ${m.branches.map(br => `${br.labels.join('/')}：${br.rnpVolUl}µL RNP${br.editType === 'KI' ? `+${br.donorVolUl}µL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}µL补液` : '')}+${br.cellVolUl}µL细胞`).join('；')} |`));
       md.push('');
     }
-    if (modules.protocol) { md.push('## 三、细胞离心与重悬', '| 细胞系 | Buffer | 吸取离心 | 洗后重悬 | 每管加细胞 |', '| :--- | :--- | :--- | :--- | :--- |'); plan.cellGroups.forEach(cg => md.push(`| ${cg.cellName} | ${cg.buffer} | ${cg.harvestText} | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |`)); md.push(''); }
+    if (modules.protocol) { md.push('## 三、细胞离心与重悬', '| 细胞/亚株 | Buffer | 吸取离心 | 洗后重悬 | 每管加细胞 |', '| :--- | :--- | :--- | :--- | :--- |'); plan.cellGroups.forEach(cg => md.push(`| ${cg.cellName} | ${cg.buffer} | ${cg.harvestText} | ${cg.totalBufUl} µL ${cg.buffer} | ${cg.perRxnCellUl} µL |`)); md.push(''); }
     if (modules.order) { const { headers, rows } = getKeySummaryRows(project, plan); md.push('## 四、上样顺序与关键参数', `| ${headers.join(' | ')} |`, `| ${headers.map(() => ':---').join(' | ')} |`); rows.forEach(r => md.push(`| ${r.join(' | ')} |`)); md.push(''); }
-    if (modules.timeline) { md.push('## 五、电转后时间线'); timelineItems.forEach(t => md.push(`- [ ] **${t.time}**：${t.text}`)); md.push(''); }
+    if (modules.timeline) { md.push('## 五、电转后细胞培养与检测时间线'); timelineItems.forEach(t => md.push(`- [ ] **${t.time}**：${t.text}`)); md.push(''); }
     const arch = [];
     store.reagents.cas9.forEach(c => { if (c.company || c.catalogNo) arch.push(`- **${c.name}**：${c.company || '-'} #${c.catalogNo || '-'} (${c.concMgMl} mg/mL)`); });
     store.reagents.sgrnas.forEach(g => { if (g.seq || g.targetGene || g.primerF || g.primerR) arch.push(`- **${g.name}**（${g.targetGene || '-'}）：序列 \`${g.seq || '-'}\` ｜ F：\`${g.primerF || '-'}\` ｜ R：\`${g.primerR || '-'}\` ｜ ${g.ampliconBp || '-'} bp`); });
@@ -98,7 +121,6 @@
     triggerDownload(safeName(project, 'protocol', 'md'), md.join('\n'), 'text/markdown;charset=utf-8');
   }
 
-  // 智能孔板图例：当相同基础组合存在不同电转参数 / 细胞密度 / Donor 浓度时，自动追加差异项防撞名
   function getPlateColorMap(project) {
     const mode = project.plate.colorBy || 'combo', pal = E.CB_PALETTE, map = new Map(), legend = [];
     const rxnItems = Object.values(project.plate.assignments || {}).filter(it => it && it.type === 'reaction');
@@ -112,10 +134,9 @@
       if (it.cellsPer10uL) v.cells.add(it.cellsPer10uL);
       if (it.editType === 'KI' && it.donorFinal_uM) v.donors.add(it.donorFinal_uM);
     });
-
     const keyAndLabel = it => {
       if (it.type === 'untreated') return { key: '__U__', label: '未电转对照 (Untreated)' };
-      if (mode === 'cell') return { key: `c_${it.cellName}`, label: it.cellName };
+      if (mode === 'cell') return { key: `c_${it.cellDisplay || it.cellName}`, label: it.cellDisplay || it.cellName };
       if (mode === 'sgrna') return { key: `g_${it.sgrnaName}`, label: it.sgrnaName };
       if (mode === 'buffer') return { key: `b_${it.buffer}`, label: it.buffer };
       if (mode === 'editType') return { key: `t_${it.editType}`, label: it.editType };
@@ -126,7 +147,6 @@
       const lbl = diffs.length ? `${base} [${diffs.join(' · ')}]` : base;
       return { key: it.comboKey || lbl, label: lbl };
     };
-
     Object.values(project.plate.assignments || {}).forEach(it => {
       if (!it) return;
       const { key, label } = keyAndLabel(it);
