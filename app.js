@@ -12,10 +12,21 @@
   const E = global.NeonEngine;
   const X = global.NeonExporters;
   const WEB3FORMS_KEY = 'db890e3d-02d3-45c9-9d05-9515f81b089a';
-  const APP_VERSION = 'v3.11';
+  const APP_VERSION = 'v4.0';
   const SEEN_VER_KEY = 'neon_nxt_seen_ver';
+  const COL_WIDTHS_KEY = 'neon_nxt_col_widths_v4';
 
   const CHANGELOG = [
+    {
+      ver: 'v4.0', date: '2026-12-20',
+      items: [
+        '全面适配 Apple Liquid Glass（液态玻璃）美学与移动端触感反馈（Haptics），覆盖导航栏、孔板浮层、弹窗、悬浮目录与实验台交互',
+        '界面 3 孔板交互升级：桌面端悬停放大并支持直接拖拽跨板互换，手机端微长按浮起拖拽互换；修复「－ 删板」无反应 Bug',
+        '共享试剂库全面升级为宽屏 Excel 网格表（手机端冻结首列）：直展 5\'→3\' 序列、合成长度 (nt/bp) 与测序引物；智能余量校验仅勾选时展示，自动联动本次消耗与预计余量并支持一键填入初始体积或手动强制校准',
+        '支持全局展示单位切换（Cas9: mg/mL ↔ µM；sgRNA/ssODN: µM ↔ ng/µL，sgRNA 默认 100 nt 可调，ssODN 按序列精确算分子量），试剂库与表 1 同步联动、底层计算比例不变',
+        '实验方案管理弹窗新增搜索与操作人/日期列；界面 4 修正 MAN0026677 ClipTip™ 枪头四步操作并补充官方附注、完整 Heit Lab Wiki 回收附录及优化结果回填（含孔位、电转状态与导出联动）；意见反馈支持纯内存草稿保护'
+      ]
+    },
     {
       ver: 'v3.11', date: '2026-12-19',
       items: [
@@ -43,16 +54,21 @@
 
   let store = E.loadStore();
   if (typeof store.operatorName !== 'string') store.operatorName = '';
+  if (!store.unitPrefs) store.unitPrefs = { cas9: 'mg', oligo: 'uM' };
   let state = E.getActiveProject(store);
   let plan = null;
   let undoStack = [];
   let redoStack = [];
   let selectedWellKey = null;
+  let dragWellKey = null;
   let dragRxnId = null;
   let reagentTab = 'sgrnas';
   let smpSearchTerm = '';
   let libSearchTerm = '';
   let cellSearchTerm = '';
+  let projSearchTerm = '';
+  let feedbackDraft = null;
+  let activeModalKind = '';
   let genCalc = { concM: 1.0, targetWan: 20, totalVolUl: 1000 };
   const expandedLibRows = new Set();
   let exportModules = {
@@ -76,21 +92,89 @@
     showToast._t = setTimeout(() => el.classList.add('hidden'), withUndo ? 3200 : 2400);
   }
 
-  function snapshotStore() { return JSON.stringify({ activeProjectId: store.activeProjectId, operatorName: store.operatorName || '', cells: store.cells, reagents: store.reagents, projects: store.projects }); }
+  function snapshotStore() { return JSON.stringify({ activeProjectId: store.activeProjectId, operatorName: store.operatorName || '', unitPrefs: store.unitPrefs, cells: store.cells, reagents: store.reagents, projects: store.projects }); }
   function restoreSnapshot(raw) {
     const snap = JSON.parse(raw);
     store.activeProjectId = snap.activeProjectId; store.operatorName = snap.operatorName || '';
+    if (snap.unitPrefs) store.unitPrefs = snap.unitPrefs;
     store.cells = snap.cells; store.reagents = snap.reagents; store.projects = snap.projects;
     state = E.getActiveProject(store); E.saveStore(store); updateHistoryBtns(); renderAll();
   }
+  function renderUnitSegHtml(kind, label = '') {
+    const up = store.unitPrefs || { cas9: 'mg', oligo: 'uM' };
+    if (kind === 'cas9') return `<span class="unit-seg" data-useg="cas9">${label ? `<span class="unit-seg-label">${label}</span>` : ''}<button type="button" class="${up.cas9 !== 'uM' ? 'active' : ''}" data-uval="mg">mg/mL</button><button type="button" class="${up.cas9 === 'uM' ? 'active' : ''}" data-uval="uM">µM</button></span>`;
+    return `<span class="unit-seg" data-useg="oligo">${label ? `<span class="unit-seg-label">${label}</span>` : ''}<button type="button" class="${up.oligo !== 'ng' ? 'active' : ''}" data-uval="uM">µM</button><button type="button" class="${up.oligo === 'ng' ? 'active' : ''}" data-uval="ng">ng/µL</button></span>`;
+  }
+  function fmtSgConcTag(g, um) {
+    if ((store.unitPrefs?.oligo || 'uM') !== 'ng') return `${um} µM`;
+    const ng = E.oligoUmToNgUl(um, E.calcSgRnaMwKda(g.synthLen || 100));
+    return `≈${ng} ng/µL (${um}µM)`;
+  }
+  function fmtDnConcTag(d, um) {
+    if ((store.unitPrefs?.oligo || 'uM') !== 'ng') return `${um} µM`;
+    const mw = E.calcSsDnaMwKda(d.seq, d.seqLen);
+    if (!mw) return `${um} µM (填序列算ng/µL)`;
+    return `${E.oligoUmToNgUl(um, mw)} ng/µL (${um}µM)`;
+  }
+  function loadColWidths() { try { return JSON.parse(localStorage.getItem(COL_WIDTHS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function saveColWidths(map) { try { localStorage.setItem(COL_WIDTHS_KEY, JSON.stringify(map)); } catch (e) {} }
+  function initExcelColResize(tableEl, tableKey) {
+    if (!tableEl || (window.matchMedia && window.matchMedia('(max-width: 640px), (hover: none)').matches)) return;
+    const ths = Array.from(tableEl.querySelectorAll('thead th')); if (!ths.length) return;
+    const storageKey = `${tableKey}_${ths.length}`;
+    ths.forEach(th => { th.dataset.defW = th.style.width || ''; th.dataset.defMinW = th.style.minWidth || ''; });
+    const saved = loadColWidths()[storageKey];
+    if (Array.isArray(saved) && saved.length === ths.length) {
+      tableEl.style.tableLayout = 'fixed';
+      ths.forEach((th, idx) => { const w = Math.max(32, Number(saved[idx]) || 80); th.style.width = `${w}px`; th.style.minWidth = `${Math.min(w, 44)}px`; });
+    }
+    ths.forEach((th, idx) => {
+      if (idx === ths.length - 1 && !th.textContent.trim()) return;
+      const rz = document.createElement('span');
+      rz.className = 'col-resizer'; rz.title = '拖拽调整列宽，双击恢复默认';
+      rz.onclick = e => e.stopPropagation();
+      rz.ondblclick = e => {
+        e.stopPropagation();
+        const all = loadColWidths(); delete all[storageKey]; saveColWidths(all);
+        tableEl.style.tableLayout = '';
+        ths.forEach(t => { t.style.width = t.dataset.defW || ''; t.style.minWidth = t.dataset.defMinW || ''; });
+        showToast('已恢复默认列宽');
+      };
+      rz.onmousedown = e => {
+        e.preventDefault(); e.stopPropagation();
+        if (tableEl.style.tableLayout !== 'fixed') {
+          const widths = ths.map(t => Math.max(32, Math.round(t.getBoundingClientRect().width)));
+          tableEl.style.tableLayout = 'fixed';
+          ths.forEach((t, i) => { t.style.width = `${widths[i]}px`; t.style.minWidth = `${Math.min(widths[i], 44)}px`; });
+        }
+        const startX = e.clientX, startW = th.getBoundingClientRect().width;
+        let moved = false;
+        rz.classList.add('resizing'); document.body.classList.add('col-resizing');
+        const onMove = ev => { const nw = Math.max(44, Math.round(startW + (ev.clientX - startX))); th.style.width = `${nw}px`; th.style.minWidth = '44px'; moved = true; };
+        const onUp = () => {
+          document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
+          rz.classList.remove('resizing'); document.body.classList.remove('col-resizing');
+          if (moved) {
+            tableEl._justResized = true; setTimeout(() => { tableEl._justResized = false; }, 0);
+            const all = loadColWidths(); all[storageKey] = ths.map(t => Math.round(t.getBoundingClientRect().width)); saveColWidths(all);
+          }
+        };
+        document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+      };
+      th.appendChild(rz);
+    });
+  }
+  let _iosHapticLabel = null;
+  function haptic(kind = 'light') { try { if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return; const pats = { selection: 8, light: 12, medium: 22, success: [12, 36, 18], warn: [22, 42, 22] }; if (navigator.vibrate) { navigator.vibrate(pats[kind] || 12); return; } if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) { if (!_iosHapticLabel) { _iosHapticLabel = document.createElement('label'); _iosHapticLabel.setAttribute('aria-hidden', 'true'); _iosHapticLabel.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;'; const cb = document.createElement('input'); cb.type = 'checkbox'; cb.setAttribute('switch', ''); _iosHapticLabel.appendChild(cb); document.body.appendChild(_iosHapticLabel); } _iosHapticLabel.click(); } } catch (e) {} }
+  function touchProjectMeta() { if (!state) return; state.updatedAt = new Date().toISOString().slice(0, 10); if (!state.createdAt) state.createdAt = state.updatedAt; const op = (store.operatorName || '').trim(); if (op) state.operatorName = op; }
   function pushUndo() { undoStack.push(snapshotStore()); if (undoStack.length > 30) undoStack.shift(); redoStack = []; updateHistoryBtns(); }
-  function doUndo() { if (!undoStack.length) return; redoStack.push(snapshotStore()); restoreSnapshot(undoStack.pop()); showToast('已撤销上一步'); }
-  function doRedo() { if (!redoStack.length) return; undoStack.push(snapshotStore()); restoreSnapshot(redoStack.pop()); showToast('已前进 / 重做'); }
+  function doUndo() { if (!undoStack.length) return; haptic('light'); redoStack.push(snapshotStore()); restoreSnapshot(undoStack.pop()); showToast('已撤销上一步'); }
+  function doRedo() { if (!redoStack.length) return; haptic('light'); undoStack.push(snapshotStore()); restoreSnapshot(redoStack.pop()); showToast('已前进 / 重做'); }
   function updateHistoryBtns() {
     const u = document.getElementById('btnUndo'), r = document.getElementById('btnRedo');
     if (u) u.disabled = undoStack.length === 0; if (r) r.disabled = redoStack.length === 0;
   }
-  function persist(rerender = true) { E.saveStore(store); if (rerender) renderAll(); }
+  function persist(rerender = true) { touchProjectMeta(); E.saveStore(store); if (rerender) renderAll(); }
   function applyTheme() {
     const dark = store.theme === 'dark';
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -209,7 +293,7 @@
     const p = document.getElementById('btnPrevStep'), n = document.getElementById('btnNextStep'), e = document.getElementById('btnFootExp');
     if (p) p.onclick = () => goStep(state.activeStep - 1); if (n) n.onclick = () => goStep(state.activeStep + 1); if (e) e.onclick = openExportModal;
   }
-  function goStep(s) { state.activeStep = Math.min(4, Math.max(1, s)); persist(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  function goStep(s) { haptic('selection'); state.activeStep = Math.min(4, Math.max(1, s)); persist(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }
 
   const TOC_ITEMS = [{ id: 'sec-summary', label: '总览与物资' }, { id: 'sec-s1', label: '阶段 1 · RNP' }, { id: 'sec-s2', label: '阶段 2 · 细胞' }, { id: 'sec-s3', label: '阶段 3 · 电转' }, { id: 'sec-s4', label: '阶段 4 · 孔板' }, { id: 'sec-s5', label: '阶段 5 · 培养' }, { id: 'sec-extra', label: '排错与附录' }];
   function renderProtoToc() {
@@ -294,7 +378,7 @@
   }
 
   function renderBatchTableHtml(list) {
-    return `<div style="margin-bottom:8px;"><button class="btn btn-xs" id="btnFillDownCell">↓ 第一行细胞/参数向下填充</button></div>
+    return `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><button class="btn btn-xs" id="btnFillDownCell">↓ 第一行细胞/参数向下填充</button><button class="btn btn-xs btn-ghost" id="btnBatchColHelp">ⓘ 列说明（手机点击表头也可看）</button></div>
       <div class="table-wrap"><table class="batch-excel">
         <thead><tr>
           <th style="min-width:118px;" title="样本显示名称；未手动改名时，切换细胞系或亚株会自动按 #1 起编号">样本名</th>
@@ -341,16 +425,20 @@
     document.getElementById('cfgAdditiveId').onchange = e => { cfg.additiveId = e.target.value; const p = E.ADDITIVE_PRESETS[cfg.additiveId]; if (p && cfg.additiveId !== 'none') { cfg.additiveName = p.name; cfg.additiveStock_mM = p.stock_mM; cfg.additiveFinal_uM = p.final_uM; cfg.additiveWashout_h = p.washout_h; } persist(true); };
     [['cfgAddName', 'additiveName', false], ['cfgAddStock', 'additiveStock_mM', true], ['cfgAddFinal', 'additiveFinal_uM', true], ['cfgAddWash', 'additiveWashout_h', true]].forEach(([id, k, num]) => { const el = document.getElementById(id); if (el) el.onchange = () => { cfg[k] = num ? (Number(el.value) || 0) : el.value; persist(true); }; });
     const ss = document.getElementById('smpSearch'); if (ss) ss.oninput = e => { smpSearchTerm = e.target.value; renderStep1(root); const x = document.getElementById('smpSearch'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } };
-    document.getElementById('btnViewCards').onclick = () => { state.viewMode = 'cards'; persist(true); };
-    document.getElementById('btnViewBatch').onclick = () => { state.viewMode = 'batch'; persist(true); };
+    document.getElementById('btnViewCards').onclick = () => { haptic('selection'); state.viewMode = 'cards'; persist(true); };
+    document.getElementById('btnViewBatch').onclick = () => { haptic('selection'); state.viewMode = 'batch'; persist(true); };
     document.getElementById('btnOpenOptimizer').onclick = openOptimizerModal;
-    document.getElementById('btnAddSample').onclick = () => { pushUndo(); const b = state.samples[state.samples.length - 1] || {}, c = E.findById(store.cells, b.cellId || 'thp1'); state.samples.push(E.makeSample({ ...b, id: E.uid('smp'), label: nextCellSampleLabel(c.id, b.subline || ''), customLabel: false, replicates: 1, bufferManual: false }, c, cfg.donorFinal_uM)); persist(true); };
-    const fillBtn = document.getElementById('btnFillDownCell'); if (fillBtn) fillBtn.onclick = () => { pushUndo(); const f = state.samples[0]; state.samples.forEach(s => { s.cellId = f.cellId; s.cas9Id = f.cas9Id; s.voltage = f.voltage; s.width = f.width; s.pulses = f.pulses; s.cellsPer10uL = f.cellsPer10uL; }); persist(true); showToast('已向下填充细胞系与参数', true); };
+    document.getElementById('btnAddSample').onclick = () => { haptic('light'); pushUndo(); const b = state.samples[state.samples.length - 1] || {}, c = E.findById(store.cells, b.cellId || 'thp1'); state.samples.push(E.makeSample({ ...b, id: E.uid('smp'), label: nextCellSampleLabel(c.id, b.subline || ''), customLabel: false, replicates: 1, bufferManual: false }, c, cfg.donorFinal_uM)); persist(true); };
+    const fillBtn = document.getElementById('btnFillDownCell'); if (fillBtn) fillBtn.onclick = () => { haptic('light'); pushUndo(); const f = state.samples[0]; state.samples.forEach(s => { s.cellId = f.cellId; s.cas9Id = f.cas9Id; s.voltage = f.voltage; s.width = f.width; s.pulses = f.pulses; s.cellsPer10uL = f.cellsPer10uL; }); persist(true); showToast('已向下填充细胞系与参数', true); };
+    const colHelpBtn = document.getElementById('btnBatchColHelp');
+    if (colHelpBtn) colHelpBtn.onclick = () => { haptic('selection'); const items = Array.from(root.querySelectorAll('.batch-excel th[title]')).map(th => `<tr><td style="white-space:nowrap;"><strong>${esc(th.textContent.trim())}</strong></td><td>${esc(th.getAttribute('title'))}</td></tr>`).join(''); openModal('批量表格列说明速查', `<div class="table-wrap"><table><thead><tr><th>表头</th><th>完整含义</th></tr></thead><tbody>${items}</tbody></table></div>`, `<button class="btn btn-primary" onclick="NeonApp.closeModal()">知道了</button>`); };
+    root.querySelectorAll('.batch-excel th[title]').forEach(th => { th.onclick = () => { if (th.closest('table')?._justResized) return; haptic('selection'); showToast(`【${th.textContent.trim()}】${th.getAttribute('title')}`); }; });
+    initExcelColResize(root.querySelector('.batch-excel'), 'batch');
     root.querySelectorAll('[data-smp-id]').forEach(container => {
       const smp = state.samples.find(x => x.id === container.dataset.smpId); if (!smp) return;
-      const setEditType = t => { pushUndo(); smp.editType = t; if (smp.buffer !== 'Buffer T') smp.buffer = t === 'KI' ? 'GE Buffer' : 'Buffer R'; if (t === 'KI' && (!smp.donorFinal_uM || Number(smp.donorFinal_uM) <= 0)) smp.donorFinal_uM = cfg.donorFinal_uM || 3; persist(true); };
+      const setEditType = t => { haptic('selection'); pushUndo(); smp.editType = t; if (smp.buffer !== 'Buffer T') smp.buffer = t === 'KI' ? 'GE Buffer' : 'Buffer R'; if (t === 'KI' && (!smp.donorFinal_uM || Number(smp.donorFinal_uM) <= 0)) smp.donorFinal_uM = cfg.donorFinal_uM || 3; persist(true); };
       container.querySelectorAll('[data-et]').forEach(b => { b.onclick = () => setEditType(b.dataset.et); });
-      container.querySelectorAll('[data-act]').forEach(b => { b.onclick = () => { if (b.dataset.act === 'dup') { pushUndo(); state.samples.push({ ...smp, id: E.uid('smp'), label: nextCellSampleLabel(smp.cellId, smp.subline || ''), customLabel: false, bufferManual: false }); persist(true); } else if (b.dataset.act === 'del' && state.samples.length > 1) { pushUndo(); state.samples = state.samples.filter(x => x.id !== smp.id); persist(true); showToast('已删除样本', true); } }; });
+      container.querySelectorAll('[data-act]').forEach(b => { b.onclick = () => { if (b.dataset.act === 'dup') { haptic('light'); pushUndo(); state.samples.push({ ...smp, id: E.uid('smp'), label: nextCellSampleLabel(smp.cellId, smp.subline || ''), customLabel: false, bufferManual: false }); persist(true); } else if (b.dataset.act === 'del' && state.samples.length > 1) { haptic('warn'); pushUndo(); state.samples = state.samples.filter(x => x.id !== smp.id); persist(true); showToast('已删除样本', true); } }; });
       container.querySelectorAll('[data-field]').forEach(el => {
         const f = el.dataset.field;
         if (el.tagName === 'SELECT') {
@@ -409,11 +497,32 @@
 
   // ==================== STEP 2 ====================
   function renderTable1Html(interactive) {
-    const rows = [];
-    store.reagents.cas9.forEach((c, i) => { const use = plan.cas9UseMap.get(c.id); if (!interactive && !use) return; rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="cas9" data-i="${i}" data-k="name" value="${esc(c.name)}" />` : `<strong>${esc(c.name)}</strong>`}</td><td>Cas9</td><td>${interactive ? `<input type="number" step="0.1" class="table-input" data-t1="cas9" data-i="${i}" data-k="concMgMl" value="${c.concMgMl}" /> mg/mL` : `${c.concMgMl} mg/mL`}</td><td class="muted-num">≈ ${E.round(E.cas9MgToUm(c.concMgMl, c.mwKda), 1)} µM</td><td><span class="pill">原液</span></td><td>${use ? `接表 2A（共 ${use} µL）` : '<span class="muted-num">未用</span>'}</td>${interactive ? '<td>-</td>' : ''}</tr>`); });
-    store.reagents.sgrnas.forEach((g, i) => { const st = plan.sgStatusMap.get(g.id); if (!interactive && !st) return; const altC = g.altTarget_uM || 44, altV = E.calcReconstituteVol(g.volFor100uM, altC); rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="sgrnas" data-i="${i}" data-k="name" value="${esc(g.name)}" />` : `<strong>${esc(g.name)}</strong>`}</td><td>sgRNA</td><td style="white-space:nowrap;">${interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="sgrnas" data-i="${i}" data-k="volFor100uM" value="${g.volFor100uM}" /> µL` : `加 ${g.volFor100uM} µL`}</td><td style="white-space:nowrap;">${interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="sgrnas" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`}</td><td>${interactive ? `<select class="table-select" data-t1="sgrnas" data-i="${i}" data-k="useStockMode"><option value="100" ${g.useStockMode !== 'alt' ? 'selected' : ''}>100 µM</option><option value="alt" ${g.useStockMode === 'alt' ? 'selected' : ''}>${altC} µM</option></select>` : `<span class="pill pill-blue">${E.getActiveOligoConc(g)} µM</span>`}</td><td>${st ? (st.needDilute ? `稀至 44 µM：<strong>${st.stockTakeUl}+${st.waterAddUl} µL</strong>` : '<span class="text-ok">免稀释，接表 2B</span>') : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.sgrnas.length > 1 ? `<button class="row-del-btn" data-t1del="sgrnas" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`); });
-    store.reagents.donors.forEach((d, i) => { const use = plan.donorStatusMap.get(d.id); if (!interactive && !use) return; const isDs = d.type === 'dsDNA', altC = d.altTarget_uM || 72, altV = !isDs ? E.calcReconstituteVol(d.volFor100uM, altC) : E.calcDsReconstituteVol(d.dsTotalNg, d.stockNgUl), rx = plan.reactions.find(r => r.editType === 'KI' && r.donorId === d.id); rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="donors" data-i="${i}" data-k="name" value="${esc(d.name)}" />` : `<strong>${esc(d.name)}</strong>`}</td><td>${esc(d.type)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="donors" data-i="${i}" data-k="volFor100uM" value="${d.volFor100uM}" /> µL` : `加 ${d.volFor100uM} µL`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="dsTotalNg" value="${d.dsTotalNg || 1000}" /> ng` : `总 ${d.dsTotalNg || 1000} ng`)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="donors" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="stockNgUl" value="${d.stockNgUl || 1000}" /> ng/µL → <strong>${altV} µL</strong>` : `${d.stockNgUl || 1000} ng/µL → <strong>${altV} µL</strong>`)}</td><td>${!isDs ? (interactive ? `<select class="table-select" data-t1="donors" data-i="${i}" data-k="useStockMode"><option value="100" ${d.useStockMode !== 'alt' ? 'selected' : ''}>100 µM</option><option value="alt" ${d.useStockMode === 'alt' ? 'selected' : ''}>${altC} µM</option></select>` : `<span class="pill pill-purple">${E.getActiveOligoConc(d)} µM</span>`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:58px;" data-t1="donors" data-i="${i}" data-k="dsTargetNg10" value="${d.dsTargetNg10 || 500}" /> ng/管` : `<span class="pill pill-purple">${d.dsTargetNg10 || 500} ng/管</span>`)}</td><td>${use ? (rx ? `接表 2B（${rx.donorVolUl} µL/管，共 ${use} µL）` : `接表 2B（共 ${use} µL）`) : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.donors.length > 1 ? `<button class="row-del-btn" data-t1del="donors" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`); });
-    return `<div class="table-caption"><span>表 1 · 干粉溶解与母液设置（均用无菌无酶水溶解/稀释）</span>${interactive ? '<div style="display:flex;gap:6px;"><button class="btn btn-xs btn-secondary" id="t1AddSg">+ sgRNA</button><button class="btn btn-xs btn-secondary" id="t1AddDn">+ Donor</button></div>' : ''}</div><div class="table-wrap"><table><thead><tr><th style="min-width:142px;">试剂</th><th>类型</th><th>100 µM 水 / 干粉</th><th>自定义水体积</th><th>当前母液 / 用量</th><th>下一步衔接</th>${interactive ? '<th style="width:32px;"></th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    const rows = [], cas9Um = (store.unitPrefs?.cas9 || 'mg') === 'uM', oligoNg = (store.unitPrefs?.oligo || 'uM') === 'ng';
+    store.reagents.cas9.forEach((c, i) => {
+      const use = plan.cas9UseMap.get(c.id); if (!interactive && !use) return;
+      const umVal = E.round(E.cas9MgToUm(c.concMgMl, c.mwKda), 1);
+      const concCell = cas9Um
+        ? (interactive ? `<input type="number" step="0.5" class="table-input" data-t1-cas9um="${i}" value="${umVal}" /> µM` : `${umVal} µM`)
+        : (interactive ? `<input type="number" step="0.1" class="table-input" data-t1="cas9" data-i="${i}" data-k="concMgMl" value="${c.concMgMl}" /> mg/mL` : `${c.concMgMl} mg/mL`);
+      const altCell = cas9Um ? `≈ ${c.concMgMl} mg/mL` : `≈ ${umVal} µM`;
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="cas9" data-i="${i}" data-k="name" value="${esc(c.name)}" />` : `<strong>${esc(c.name)}</strong>`}</td><td>Cas9</td><td style="white-space:nowrap;">${concCell}</td><td class="muted-num">${altCell}</td><td><span class="pill">原液</span></td><td>${use ? `接表 2A（共 ${use} µL）` : '<span class="muted-num">未用</span>'}</td>${interactive ? '<td>-</td>' : ''}</tr>`);
+    });
+    store.reagents.sgrnas.forEach((g, i) => {
+      const st = plan.sgStatusMap.get(g.id); if (!interactive && !st) return;
+      const altC = g.altTarget_uM || 44, altV = E.calcReconstituteVol(g.volFor100uM, altC), curC = E.getActiveOligoConc(g);
+      const ng100 = oligoNg ? `<div class="muted-num" style="font-size:10.5px;">≈ ${E.oligoUmToNgUl(100, E.calcSgRnaMwKda(g.synthLen || 100))} ng/µL (${g.synthLen || 100}nt)</div>` : '';
+      const ngAlt = oligoNg ? `<div class="muted-num" style="font-size:10.5px;">≈ ${E.oligoUmToNgUl(altC, E.calcSgRnaMwKda(g.synthLen || 100))} ng/µL</div>` : '';
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="sgrnas" data-i="${i}" data-k="name" value="${esc(g.name)}" />` : `<strong>${esc(g.name)}</strong>`}</td><td>sgRNA</td><td style="white-space:nowrap;">${interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="sgrnas" data-i="${i}" data-k="volFor100uM" value="${g.volFor100uM}" /> µL` : `加 ${g.volFor100uM} µL`}${ng100}</td><td style="white-space:nowrap;">${interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="sgrnas" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`}${ngAlt}</td><td>${interactive ? `<select class="table-select" data-t1="sgrnas" data-i="${i}" data-k="useStockMode"><option value="100" ${g.useStockMode !== 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, 100)}</option><option value="alt" ${g.useStockMode === 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, altC)}</option></select>` : `<span class="pill pill-blue">${fmtSgConcTag(g, curC)}</span>`}</td><td>${st ? (st.needDilute ? `稀至 44 µM：<strong>${st.stockTakeUl}+${st.waterAddUl} µL</strong>` : '<span class="text-ok">免稀释，接表 2B</span>') : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.sgrnas.length > 1 ? `<button class="row-del-btn" data-t1del="sgrnas" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`);
+    });
+    store.reagents.donors.forEach((d, i) => {
+      const use = plan.donorStatusMap.get(d.id); if (!interactive && !use) return;
+      const isDs = d.type === 'dsDNA', altC = d.altTarget_uM || 72, altV = !isDs ? E.calcReconstituteVol(d.volFor100uM, altC) : E.calcDsReconstituteVol(d.dsTotalNg, d.stockNgUl), rx = plan.reactions.find(r => r.editType === 'KI' && r.donorId === d.id), curC = E.getActiveOligoConc(d);
+      const dnMw = !isDs ? E.calcSsDnaMwKda(d.seq, d.seqLen) : 0;
+      const ng100 = !isDs && oligoNg ? `<div class="muted-num" style="font-size:10.5px;">${dnMw ? `${E.oligoUmToNgUl(100, dnMw)} ng/µL` : '需在试剂库填序列/长度'}</div>` : '';
+      const ngAlt = !isDs && oligoNg && dnMw ? `<div class="muted-num" style="font-size:10.5px;">${E.oligoUmToNgUl(altC, dnMw)} ng/µL</div>` : '';
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="donors" data-i="${i}" data-k="name" value="${esc(d.name)}" />` : `<strong>${esc(d.name)}</strong>`}</td><td>${esc(d.type)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="donors" data-i="${i}" data-k="volFor100uM" value="${d.volFor100uM}" /> µL` : `加 ${d.volFor100uM} µL`) + ng100 : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="dsTotalNg" value="${d.dsTotalNg || 1000}" /> ng` : `总 ${d.dsTotalNg || 1000} ng`)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="donors" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`) + ngAlt : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="stockNgUl" value="${d.stockNgUl || 1000}" /> ng/µL → <strong>${altV} µL</strong>` : `${d.stockNgUl || 1000} ng/µL → <strong>${altV} µL</strong>`)}</td><td>${!isDs ? (interactive ? `<select class="table-select" data-t1="donors" data-i="${i}" data-k="useStockMode"><option value="100" ${d.useStockMode !== 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, 100)}</option><option value="alt" ${d.useStockMode === 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, altC)}</option></select>` : `<span class="pill pill-purple">${fmtDnConcTag(d, curC)}</span>`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:58px;" data-t1="donors" data-i="${i}" data-k="dsTargetNg10" value="${d.dsTargetNg10 || 500}" /> ng/管` : `<span class="pill pill-purple">${d.dsTargetNg10 || 500} ng/管</span>`)}</td><td>${use ? (rx ? `接表 2B（${rx.donorVolUl} µL/管，共 ${use} µL）` : `接表 2B（共 ${use} µL）`) : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.donors.length > 1 ? `<button class="row-del-btn" data-t1del="donors" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`);
+    });
+    return `<div class="table-caption"><span>表 1 · 干粉溶解与母液设置（均用无菌无酶水溶解/稀释）</span>${interactive ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${renderUnitSegHtml('cas9', 'Cas9')}${renderUnitSegHtml('oligo', 'Oligo')}<button class="btn btn-xs btn-secondary" id="t1AddSg">+ sgRNA</button><button class="btn btn-xs btn-secondary" id="t1AddDn">+ Donor</button></div>` : ''}</div><div class="table-wrap"><table><thead><tr><th style="min-width:142px;">试剂</th><th>类型</th><th>100 µM 水 / 干粉</th><th>自定义水体积</th><th>当前母液 / 用量</th><th>下一步衔接</th>${interactive ? '<th style="width:32px;"></th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
 
   function renderTable2Html(simplified = false) {
@@ -454,10 +563,12 @@
     document.getElementById('pDn').onchange = e => { pushUndo(); const oldV = Number(cfg.donorFinal_uM), nv = Math.max(0.1, Number(e.target.value) || 3); cfg.donorFinal_uM = nv; state.samples.forEach(s => { if (Number(s.donorFinal_uM) === oldV) s.donorFinal_uM = nv; }); persist(true); };
     document.getElementById('chkPrintFormula').onchange = e => { state.plate.printFormulaMode = e.target.checked; E.saveStore(store); };
     const ded = document.getElementById('btnDeductStock'); if (ded) ded.onclick = openDeductModal;
+    root.querySelectorAll('[data-useg] button').forEach(b => { b.onclick = () => { const k = b.closest('[data-useg]').dataset.useg, v = b.dataset.uval; if (store.unitPrefs[k] === v) return; haptic('selection'); store.unitPrefs[k] = v; E.saveStore(store); renderAll(); if (k === 'oligo' && v === 'ng') showToast('sgRNA 默认按 100 nt 换算（可在试剂库修改全长）；ssODN 按序列换算'); }; });
+    root.querySelectorAll('[data-t1-cas9um]').forEach(el => { el.onchange = () => { pushUndo(); const c = store.reagents.cas9[Number(el.dataset.t1Cas9um)]; if (c) c.concMgMl = E.cas9UmToMg(Math.max(0.1, Number(el.value) || 62), c.mwKda); persist(true); }; });
     root.querySelectorAll('[data-t1]').forEach(el => { el.onchange = () => { pushUndo(); const it = store.reagents[el.dataset.t1][Number(el.dataset.i)]; if (it) it[el.dataset.k] = el.type === 'number' ? Number(el.value) : el.value; persist(true); }; });
     root.querySelectorAll('[data-t1del]').forEach(b => { b.onclick = () => { pushUndo(); store.reagents[b.dataset.t1del].splice(Number(b.dataset.i), 1); repairReferences(); persist(true); showToast('已删除试剂', true); }; });
-    document.getElementById('t1AddSg').onclick = () => { pushUndo(); store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }); persist(true); };
-    document.getElementById('t1AddDn').onclick = () => { pushUndo(); store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${store.reagents.donors.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, remainingUl: '', targetGene: '', seq: '' }); persist(true); };
+    document.getElementById('t1AddSg').onclick = () => { pushUndo(); store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }); persist(true); };
+    document.getElementById('t1AddDn').onclick = () => { pushUndo(); store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${store.reagents.donors.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }); persist(true); };
     root.querySelectorAll('[data-sub-conc]').forEach(el => { el.onchange = () => { if (!state.sublineConcs) state.sublineConcs = {}; state.sublineConcs[el.dataset.subConc] = Math.max(0.05, Number(el.value) || 1.0); persist(true); }; });
     root.querySelectorAll('[data-t3-plan]').forEach(el => { el.onchange = () => { const cg = plan.cellGroups.find(x => x.key === el.dataset.t3Plan); if (!cg) return; pushUndo(); const v = Math.max(1, Number(el.value) || 20); cg.sampleIds.forEach(sid => { const s = state.samples.find(x => x.id === sid); if (s) s.cellsPer10uL = v; }); persist(true); }; });
     const syncGc = () => { genCalc.concM = Number(document.getElementById('gcConc').value) || 1; genCalc.targetWan = Number(document.getElementById('gcTarget').value) || 20; genCalc.totalVolUl = Number(document.getElementById('gcVol').value) || 1000; document.getElementById('gcResult').innerHTML = renderGenCalcResultHtml(); };
@@ -467,6 +578,7 @@
   function renderPlateHtml(interactive = true) {
     const pl = state.plate, meta = E.PLATE_FORMATS[pl.format] || E.PLATE_FORMATS[12];
     const pCount = plan.culture.plateCount || 1, { getStyle, legend } = X.getPlateColorMap(state);
+    const isDrag = interactive && (pl.swapMode || 'drag') === 'drag';
     ensurePlateNames(pCount);
     const plates = [];
     for (let p = 1; p <= pCount; p++) {
@@ -482,7 +594,7 @@
             const st = getStyle(it), sel = interactive && selectedWellKey === k ? ' selected' : '';
             const cls = it.type === 'untreated' ? 'well-untreated' : (it.editType === 'KI' ? 'well-ki' : 'well-ko');
             const sub = it.type === 'untreated' ? 'Untreated' : `${it.editType}·${it.editType === 'KI' ? it.donorName : it.sgrnaName}`;
-            cells.push(`<div class="well ${cls}${sel}" ${interactive ? `data-well="${k}"` : ''} style="background:${st.bg};border-color:${st.border};color:${st.text};" title="${esc(k + ' · ' + it.label + (it.paramsText ? ' (' + it.paramsText + ')' : '') + (interactive && it.type === 'reaction' ? ' — 单击互换 / 双击编辑' : ''))}"><div class="well-id">${shortK}</div><div class="well-label">${esc(it.label)}</div><div class="well-sub">${esc(sub)}</div></div>`);
+            cells.push(`<div class="well ${cls}${sel}" ${interactive ? `${isDrag ? 'draggable="true" ' : ''}data-well="${k}"` : ''} style="background:${st.bg};border-color:${st.border};color:${st.text};" title="${esc(k + ' · ' + it.label + (it.paramsText ? ' (' + it.paramsText + ')' : '') + (interactive ? (isDrag ? ' — 拖拽互换' : ' — 单击两孔互换') + (it.type === 'reaction' ? ' / 双击编辑' : '') : ''))}"><div class="well-id">${shortK}</div><div class="well-label">${esc(it.label)}</div><div class="well-sub">${esc(sub)}</div></div>`);
           } else {
             const sel = interactive && selectedWellKey === k ? ' selected' : '';
             cells.push(`<div class="well empty${sel}" ${interactive ? `data-well="${k}"` : ''} title="${k} 空孔"><div class="well-id">${shortK}</div></div>`);
@@ -496,10 +608,10 @@
   }
 
   function renderStep3(root) {
-    const pl = state.plate, cu = plan.culture;
+    const pl = state.plate, cu = plan.culture, swapMode = pl.swapMode || 'drag';
     root.innerHTML = `<div class="card">
       <div class="card-header">
-        <div><h2 class="card-title">培养孔板与排布</h2><div class="card-sub">单击两孔互换（支持跨板）；双击样本孔直接编辑并全局同步；共 ${cu.totalWells} 孔 / ${cu.plateCount} 块 ${pl.format} 孔板（每孔 ${cu.wellVol_uL} µL，备液 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${esc(cu.additiveName)}` : ''}）</div></div>
+        <div><h2 class="card-title">培养孔板与排布</h2><div class="card-sub">${swapMode === 'drag' ? '直接拖拽孔位跨板互换（手机端微长按拖动）' : '单击任意两孔跨板互换（适合大批量样本）'}；双击样本孔编辑并全局同步；共 ${cu.totalWells} 孔 / ${cu.plateCount} 块 ${pl.format} 孔板（每孔 ${cu.wellVol_uL} µL，备液 ${cu.prepMedium_mL} mL${cu.additiveEnabled ? ` + ${cu.additiveAdd_uL} µL ${esc(cu.additiveName)}` : ''}）</div></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm" id="btnPlateSvg">导出 SVG</button>
           <button class="btn btn-primary btn-sm" id="btnPlatePng">导出 PNG</button>
@@ -508,11 +620,12 @@
       <div class="plate-toolbar">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <select id="plFormat" style="width:auto;">${[6, 12, 24, 48, 96].map(f => `<option value="${f}" ${pl.format == f ? 'selected' : ''}>${f} 孔板</option>`).join('')}</select>
-          <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;">孔体积 <input type="number" step="50" min="50" class="table-input" style="width:68px;" id="plVol" value="${pl.wellVol_uL}" /> µL</label>
+          <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;">每孔培养基 <input type="number" step="50" min="50" class="table-input" style="width:68px;" id="plVol" value="${pl.wellVol_uL}" /> µL</label>
           <select id="plColorBy" style="width:auto;"><option value="combo" ${pl.colorBy === 'combo' ? 'selected' : ''}>同配方同色</option><option value="cell" ${pl.colorBy === 'cell' ? 'selected' : ''}>按细胞/亚株</option><option value="sgrna" ${pl.colorBy === 'sgrna' ? 'selected' : ''}>按 sgRNA</option><option value="buffer" ${pl.colorBy === 'buffer' ? 'selected' : ''}>按 Buffer</option><option value="editType" ${pl.colorBy === 'editType' ? 'selected' : ''}>按 KO/KI</option></select>
           <select id="plFillDir" style="width:auto;"><option value="row" ${(pl.fillDir || 'row') === 'row' ? 'selected' : ''}>横向排板 (A1→A2)</option><option value="col" ${pl.fillDir === 'col' ? 'selected' : ''}>纵向排板 (A1→B1)</option></select>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="unit-seg" id="plSwapSeg"><span class="unit-seg-label">交换</span><button type="button" class="${swapMode === 'drag' ? 'active' : ''}" data-swap="drag">拖拽</button><button type="button" class="${swapMode === 'click' ? 'active' : ''}" data-swap="click">点按</button></span>
           <button class="btn btn-xs" id="btnAddPlate">＋ 加板</button>
           <button class="btn btn-xs" id="btnRemPlate" ${cu.plateCount <= cu.minPlates ? 'disabled' : ''}>－ 删板</button>
           <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="plUntreated" ${pl.includeUntreated ? 'checked' : ''} /> 含未电转对照</label>
@@ -548,32 +661,81 @@
 
   function bindStep3Events(root) {
     const pl = state.plate;
-    document.getElementById('plFormat').onchange = e => { pushUndo(); pl.format = Number(e.target.value); pl.wellVol_uL = E.PLATE_FORMATS[pl.format].defaultVol; syncPlateAssignments(plan, true); persist(true); };
+    const swapWells = (k1, k2) => {
+      if (!k1 || !k2 || k1 === k2) return;
+      pushUndo(); const tmp = pl.assignments[k1];
+      if (pl.assignments[k2]) pl.assignments[k1] = pl.assignments[k2]; else delete pl.assignments[k1];
+      if (tmp) pl.assignments[k2] = tmp; else delete pl.assignments[k2];
+      pl.customLayout = true; selectedWellKey = null;
+      if (pl.syncWithOrder !== false) syncOrderFromPlate();
+      haptic('success'); persist(true); showToast(`已互换 ${k1} ↔ ${k2}`, true);
+    };
+    document.getElementById('plFormat').onchange = e => { haptic('selection'); pushUndo(); pl.format = Number(e.target.value); pl.wellVol_uL = E.PLATE_FORMATS[pl.format].defaultVol; syncPlateAssignments(plan, true); persist(true); };
     document.getElementById('plVol').onchange = e => { pl.wellVol_uL = Math.max(50, Number(e.target.value) || 500); persist(true); };
-    document.getElementById('plColorBy').onchange = e => { pl.colorBy = e.target.value; persist(true); };
-    document.getElementById('plFillDir').onchange = e => { pushUndo(); pl.fillDir = e.target.value; if (!pl.customLayout) syncPlateAssignments(plan, true); persist(true); };
-    document.getElementById('plUntreated').onchange = e => { pushUndo(); pl.includeUntreated = e.target.checked; persist(true); };
-    document.getElementById('plSyncOrder').onchange = e => { pl.syncWithOrder = e.target.checked; persist(true); };
-    document.getElementById('btnAddPlate').onclick = () => { pushUndo(); pl.plateCount = (plan.culture.plateCount || 1) + 1; ensurePlateNames(pl.plateCount); persist(true); };
-    document.getElementById('btnRemPlate').onclick = () => { if ((plan.culture.plateCount || 1) > plan.culture.minPlates) { pushUndo(); pl.plateCount = plan.culture.plateCount - 1; syncPlateAssignments(plan, false); persist(true); } };
-    document.getElementById('btnPlateSvg').onclick = () => { X.downloadPlateSvg(state, plan, store); showToast('已导出孔板 SVG'); };
-    document.getElementById('btnPlatePng').onclick = () => X.downloadPlatePng(state, plan, () => showToast('已导出 2× 高清 PNG'), store);
-    document.getElementById('btnResetOrder').onclick = () => { pushUndo(); state.runOrderIds = []; pl.customLayout = false; persist(true); showToast('已按防污染顺序重排并同步孔板', true); };
-    document.getElementById('btnSublineLayout').onclick = () => { pushUndo(); applySublineLayout(); persist(true); showToast('已按亚株分板/分行排板', true); };
+    document.getElementById('plColorBy').onchange = e => { haptic('selection'); pl.colorBy = e.target.value; persist(true); };
+    document.getElementById('plFillDir').onchange = e => { haptic('selection'); pushUndo(); pl.fillDir = e.target.value; if (!pl.customLayout) syncPlateAssignments(plan, true); persist(true); };
+    document.getElementById('plUntreated').onchange = e => { haptic('selection'); pushUndo(); pl.includeUntreated = e.target.checked; persist(true); };
+    document.getElementById('plSyncOrder').onchange = e => { haptic('selection'); pl.syncWithOrder = e.target.checked; persist(true); };
+    document.getElementById('btnAddPlate').onclick = () => { haptic('light'); pushUndo(); pl.plateCount = (plan.culture.plateCount || 1) + 1; ensurePlateNames(pl.plateCount); persist(true); showToast(`已增加至 ${pl.plateCount} 块孔板`, true); };
+    document.getElementById('btnRemPlate').onclick = () => { if ((plan.culture.plateCount || 1) > plan.culture.minPlates) { haptic('light'); pushUndo(); pl.plateCount = plan.culture.plateCount - 1; persist(true); showToast(`已减少至 ${pl.plateCount} 块孔板`, true); } };
+    document.getElementById('btnPlateSvg').onclick = () => { haptic('light'); X.downloadPlateSvg(state, plan, store); showToast('已导出孔板 SVG'); };
+    document.getElementById('btnPlatePng').onclick = () => { haptic('light'); X.downloadPlatePng(state, plan, () => showToast('已导出 2× 高清 PNG'), store); };
+    document.getElementById('btnResetOrder').onclick = () => { haptic('light'); pushUndo(); state.runOrderIds = []; pl.customLayout = false; persist(true); showToast('已按防污染顺序重排并同步孔板', true); };
+    document.getElementById('btnSublineLayout').onclick = () => { haptic('light'); pushUndo(); applySublineLayout(); persist(true); showToast('已按亚株分板/分行排板', true); };
+    const swapMode = pl.swapMode || 'drag';
+    root.querySelectorAll('#plSwapSeg [data-swap]').forEach(b => { b.onclick = () => { if ((pl.swapMode || 'drag') === b.dataset.swap) return; haptic('selection'); pl.swapMode = b.dataset.swap; selectedWellKey = null; persist(true); }; });
     root.querySelectorAll('[data-pname]').forEach(el => { el.onchange = () => { pl.plateNames[Number(el.dataset.pname)] = el.value.trim() || `板 ${Number(el.dataset.pname) + 1}`; E.saveStore(store); }; });
+    let touchTimer = null, touchGhost = null, touchFromKey = null, touchHoverKey = null, touchStartX = 0, touchStartY = 0;
+    const clearTouchDrag = () => {
+      clearTimeout(touchTimer); touchTimer = null;
+      if (touchGhost) { touchGhost.remove(); touchGhost = null; }
+      root.querySelectorAll('.well-dragging, .well-drag-over').forEach(x => x.classList.remove('well-dragging', 'well-drag-over'));
+      touchFromKey = null; touchHoverKey = null;
+    };
     root.querySelectorAll('[data-well]').forEach(el => {
       const k = el.dataset.well;
-      el.onclick = () => {
-        if (!selectedWellKey) { selectedWellKey = k; renderStep3(root); return; }
-        if (selectedWellKey === k) { selectedWellKey = null; renderStep3(root); return; }
-        pushUndo(); const tmp = pl.assignments[selectedWellKey];
-        if (pl.assignments[k]) pl.assignments[selectedWellKey] = pl.assignments[k]; else delete pl.assignments[selectedWellKey];
-        if (tmp) pl.assignments[k] = tmp; else delete pl.assignments[k];
-        pl.customLayout = true; selectedWellKey = null;
-        if (pl.syncWithOrder !== false) syncOrderFromPlate();
-        persist(true); showToast('已互换孔位', true);
-      };
       el.ondblclick = () => { const it = pl.assignments[k]; if (it && it.type === 'reaction') { selectedWellKey = null; openWellEditModal(it.sampleId); } };
+      if (swapMode === 'click') {
+        el.onclick = () => {
+          if (!selectedWellKey) { haptic('selection'); selectedWellKey = k; renderStep3(root); return; }
+          if (selectedWellKey === k) { selectedWellKey = null; renderStep3(root); return; }
+          swapWells(selectedWellKey, k);
+        };
+      } else {
+        if (pl.assignments[k]) {
+          el.ondragstart = e => { dragWellKey = k; el.classList.add('well-dragging'); haptic('light'); if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); } };
+          el.ondragend = () => { dragWellKey = null; root.querySelectorAll('.well-dragging, .well-drag-over').forEach(x => x.classList.remove('well-dragging', 'well-drag-over')); };
+          el.addEventListener('touchstart', e => {
+            if (e.touches.length !== 1) return;
+            const t = e.touches[0]; touchStartX = t.clientX; touchStartY = t.clientY;
+            touchTimer = setTimeout(() => {
+              touchFromKey = k; el.classList.add('well-dragging'); haptic('medium');
+              const g = document.createElement('div'); g.className = 'well-touch-ghost';
+              g.style.background = el.style.background; g.style.border = `2px solid ${el.style.borderColor}`; g.style.color = el.style.color;
+              g.innerHTML = el.innerHTML; g.style.left = `${touchStartX}px`; g.style.top = `${touchStartY}px`;
+              document.body.appendChild(g); touchGhost = g;
+            }, 180);
+          }, { passive: true });
+          el.addEventListener('touchmove', e => {
+            const t = e.touches[0]; if (!t) return;
+            if (!touchFromKey) { if (Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 8) { clearTimeout(touchTimer); touchTimer = null; } return; }
+            e.preventDefault();
+            if (touchGhost) { touchGhost.style.left = `${t.clientX}px`; touchGhost.style.top = `${t.clientY}px`; }
+            const hit = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('[data-well]');
+            const hk = hit ? hit.dataset.well : null;
+            if (hk !== touchHoverKey) {
+              root.querySelectorAll('.well-drag-over').forEach(x => x.classList.remove('well-drag-over'));
+              touchHoverKey = hk;
+              if (hit && hk !== touchFromKey) { hit.classList.add('well-drag-over'); haptic('selection'); }
+            }
+          }, { passive: false });
+          el.addEventListener('touchend', () => { const from = touchFromKey, to = touchHoverKey; clearTouchDrag(); if (from && to && from !== to) swapWells(from, to); });
+          el.addEventListener('touchcancel', clearTouchDrag);
+        }
+        el.ondragover = e => { if (!dragWellKey || dragWellKey === k) return; e.preventDefault(); el.classList.add('well-drag-over'); };
+        el.ondragleave = () => el.classList.remove('well-drag-over');
+        el.ondrop = e => { if (!dragWellKey) return; e.preventDefault(); el.classList.remove('well-drag-over'); const from = dragWellKey; dragWellKey = null; swapWells(from, k); };
+      }
     });
     const reorder = (from, to) => {
       const ids = plan.reactions.map(r => r.rxnId); if (from < 0 || to < 0 || from >= ids.length || to >= ids.length || from === to) return;
@@ -616,12 +778,13 @@
 
   function toggleTimer(key, label) {
     const t = timers[key]; if (!t) return;
+    haptic('light');
     if (t.running) { clearInterval(t.handle); t.running = false; t.handle = null; updateTimerBtns(); return; }
     if (t.remain <= 0) t.remain = t.total;
     t.running = true;
     t.handle = setInterval(() => {
       t.remain = Math.max(0, t.remain - 1);
-      if (t.remain === 0) { clearInterval(t.handle); t.running = false; t.handle = null; showToast(`⏱ ${label} 倒计时结束！`); }
+      if (t.remain === 0) { clearInterval(t.handle); t.running = false; t.handle = null; haptic('success'); showToast(`⏱ ${label} 倒计时结束！`); }
       updateTimerBtns();
     }, 1000);
     updateTimerBtns();
@@ -662,6 +825,7 @@
         ${checkRow('s1_a', '按 <strong>表 2A</strong> 在冰上配制 36 µM Cas9 总 Mix（按 Buffer 合并），轻柔混匀。')}
         ${checkRow('s1_b', `<button type="button" class="inline-timer" data-timer="rnp" data-label="RNP 孵育">▶ RNP 孵育 ${fmtClock(timers.rnp.remain)}</button>按 <strong>表 2B</strong> 分装至各 sgRNA 管加 44 µM sgRNA，<strong>室温孵育 10–20 min</strong>。<span class="np-pause">PAUSE</span>室温暂存 ≤ 1 h。`)}
         ${checkRow('s1_c', `瞬离 3–5 s 分装至 ${esc(state.config.mixTubeType || '0.6 mL EP 管')}，KI 组加入对应 Donor 轻柔混匀。`)}
+        <div class="proto-note"><strong>Buffer 保存要点（Thermo FAQ）：</strong>Buffer R / Buffer T / GE Buffer 推荐<strong>原装瓶 4°C 保存，不建议分装储存</strong>；反复 4°C↔室温回温易析出沉淀，应现用现无菌吸取当次所需量回温，原瓶立即放回 4°C。</div>
       </div>
       <div class="proto-section" id="sec-s2">
         <div class="proto-section-head"><div><span class="proto-step-badge">阶段 2</span> <strong>细胞计数、洗涤与重悬</strong></div><span class="np-timing">TIMING 10–15 min</span></div>
@@ -669,6 +833,7 @@
         ${checkRow('s2_a', '收集对数生长期细胞（活率 > 90%），计数后按 <strong>表 3</strong> 吸取对应体积，300 × g 离心 5 min。')}
         ${checkRow('s2_b', '<span class="np-critical">CRITICAL</span>用无钙镁 PBS 轻柔洗涤 1 次，<strong>尽量吸干残液</strong>（血清 RNase 会降解 sgRNA）。')}
         ${checkRow('s2_c', `按 <strong>表 3</strong> 加入对应 Buffer 轻柔重悬，避免气泡；<strong>随后 15 min 内完成电转</strong>（≤ 30 min）。`)}
+        <div class="proto-note"><strong>细胞前处理细节（MAN0026677）：</strong>洗涤须使用<strong>无钙镁 PBS（DPBS without Ca²⁺/Mg²⁺）</strong>——含 Ca²⁺/Mg²⁺ 会促进细胞聚团、升高电导率引发电弧，并在穿孔瞬间诱发 Ca²⁺ 内流导致死细胞增加；重悬后操作间隙轻柔混匀防细胞沉降。</div>
       </div>
       <div class="proto-section" id="sec-s3">
         <div class="proto-section-head"><div><span class="proto-step-badge">阶段 3</span> <strong>Neon™ NxT 电转上样与脉冲</strong></div><span class="np-timing">TIMING ~${plan.metrics.estTotalMin} min</span></div>
@@ -676,6 +841,7 @@
         ${checkRow('s3_a', `<button type="button" class="inline-timer" data-timer="cell" data-label="重悬计时">▶ 重悬计时 ${fmtClock(timers.cell.remain)}</button>在电转管中加入 <strong>${state.config.tubeBufferVol_mL} mL ${plan.eBufferName}</strong>（勿用 PBS），卡紧至底座咔哒就位。`)}
         ${checkRow('s3_b', `<span class="np-critical">CRITICAL</span>将细胞加入 RNP 管至 ${plan.rxnTotalUl} µL，用枪头轻柔混匀，<strong>缓慢吸取 ${plan.aspirateUl} µL</strong>，严禁产生气泡（气泡易致电弧）。`)}
         ${checkRow('s3_c', '按 <strong>表 4</strong> 顺序逐管电转；电完立即轻轻推入对应预热培养基孔内，<strong>严禁吹打</strong>。')}
+        <div class="proto-note"><strong>枪头装卸与耗材上限（MAN0026677 &amp; FAQ）：</strong>① <strong>装枪头</strong>：垂直下压套入 ClipTip™ 枪头直至听到咔哒声锁紧；② <strong>咬合活塞</strong>：将柱塞按至<strong>第二档</strong>听到咔哒声以咬合内部活塞；③ <strong>吸液</strong>：按至<strong>第一档</strong>后缓慢松开吸取样品（目检活塞上下无气泡，插管至咔哒声时<strong>切勿按压柱塞</strong>，方波脉冲间隔固定 1 s）；④ <strong>打液</strong>：电转后按至<strong>第一档</strong>轻柔排出（严禁吹打）。官方建议单根枪头最多使用 <strong>2 次</strong>（每次脉冲损耗 24K 镀金电极层改变电导率）、单支电转管最多 <strong>12 次</strong>（换细胞系必换管）；若液体洒入 Pipette Station，严禁烘箱烘干，须断电擦干后倒置室温晾干 24 h。</div>
       </div>
       <div class="proto-section" id="sec-s4">
         <div class="proto-section-head"><div><span class="proto-step-badge">阶段 4</span> <strong>培养孔板排布图</strong></div><span class="np-timing">${state.plate.format} 孔板 × ${cu.plateCount} 块</span></div>
@@ -693,34 +859,62 @@
       </div>
       <div class="proto-section" id="sec-extra">
         <details class="drawer print-hidden"><summary>常见异常排查（Thermo 官方 MAN0026677）</summary><div class="drawer-body"><div class="table-wrap"><table><thead><tr><th>异常现象</th><th>可能原因</th><th>建议处理</th></tr></thead><tbody>${E.OFFICIAL_TROUBLESHOOTING.map(t => `<tr><td><strong>${esc(t.issue)}</strong></td><td>${esc(t.cause)}</td><td>${esc(t.action)}</td></tr>`).join('')}</tbody></table></div></div></details>
-        <details class="drawer print-hidden"><summary>实验结果回填记录（活率 / 编辑效率 / 备注）</summary><div class="drawer-body"><div class="table-wrap"><table><thead><tr><th>样本</th><th>活率 (%)</th><th>KO/Indel (%)</th><th>KI (%)</th><th>备注</th></tr></thead><tbody>${plan.reactions.map(r => { const o = state.outcomes[r.rxnId] || {}; return `<tr><td><strong>${esc(r.label)}</strong></td><td><input class="table-input" data-out="${r.rxnId}" data-k="viab" value="${esc(o.viab || '')}" /></td><td><input class="table-input" data-out="${r.rxnId}" data-k="ko" value="${esc(o.ko || '')}" /></td><td><input class="table-input" data-out="${r.rxnId}" data-k="ki" value="${esc(o.ki || '')}" /></td><td><input class="table-input table-input-text" style="width:180px;" data-out="${r.rxnId}" data-k="note" value="${esc(o.note || '')}" /></td></tr>`; }).join('')}</tbody></table></div></div></details>
-        <details class="drawer print-hidden"><summary>附录：Neon 枪头回收与复用参考（默认不打印）</summary><div class="drawer-body"><ol style="margin:4px 0 0 18px;font-size:12.5px;line-height:1.7;"><li>9 µL DNase I Buffer + 1 µL DNase I 室温 15–20 min，随后用 Stop Solution 冲洗 1 次；</li><li>ddH₂O 冲洗 3 次 → 70% 乙醇冲洗 3 次 → 空打柱塞 10–15 次 → 风干并静置 ≥ 12 h；严禁高压灭菌。</li></ol></div></details>
+        <details class="drawer print-hidden"><summary>实验结果回填记录（孔位 / 电转状态 / 活率 / 编辑效率 / 备注 · 同步导出）</summary><div class="drawer-body"><div class="table-wrap"><table class="batch-excel sticky-first"><thead><tr><th style="width:62px;">孔位</th><th style="width:140px;">样本</th><th style="width:86px;">电转状态</th><th style="width:78px;">活率 (%)</th><th style="width:92px;">KO/Indel (%)</th><th style="width:78px;">KI (%)</th><th style="min-width:180px;">备注（测序法/异常等）</th></tr></thead><tbody>${plan.reactions.map(r => { const o = state.outcomes[r.rxnId] || {}, st = o.status || '正常'; return `<tr><td class="ex-calc-cell"><div class="ex-readonly"><strong>${esc(r.wellKey)}</strong></div></td><td style="padding:0 8px !important;white-space:nowrap;"><strong>${esc(r.label)}</strong></td><td><select class="ex-sel" data-out="${r.rxnId}" data-k="status"><option value="正常" ${st === '正常' ? 'selected' : ''}>正常</option><option value="气泡" ${st === '气泡' ? 'selected' : ''}>气泡</option><option value="电弧" ${st === '电弧' ? 'selected' : ''}>电弧</option></select></td><td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="viab" value="${esc(o.viab || '')}" placeholder="-" /></td><td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ko" value="${esc(o.ko || '')}" placeholder="-" /></td><td>${r.editType === 'KI' ? `<input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ki" value="${esc(o.ki || '')}" placeholder="-" />` : '<span class="ex-dash">-</span>'}</td><td><input class="ex-in" data-out="${r.rxnId}" data-k="note" value="${esc(o.note || '')}" placeholder="如 ICE / NGS..." /></td></tr>`; }).join('')}</tbody></table></div></div></details>
+        <details class="drawer print-hidden"><summary>附录：Neon 枪头清洗、回收与复用完整流程（默认不打印）</summary><div class="drawer-body" style="font-size:12.5px;line-height:1.7;"><p style="margin:4px 0 6px;color:var(--warn);"><strong>重要提示：</strong>原文献明确指出 <em>“When working with siRNA or CRISPR, always use a new tip!”</em>（不建议跨细胞系或跨核酸载荷复用；Thermo 官方建议单根枪头最多用 2 次，以下流程仅供常规/非关键质粒实验参考，严禁高压灭菌）。</p><strong>1. 降解残留 DNA（DNase I 处理）</strong><ol style="margin:3px 0 8px 18px;"><li>在离心管中分装 <strong>9 µL 1.1× DNase I Reaction Buffer</strong>（44 mM Tris-HCl pH 8.0 + 2.75 mM MgSO₄ + 1.1 mM CaCl₂）。</li><li>加入 <strong>1 µL DNase I 酶液</strong>（注意酶原液勿离 -20°C 过久升温）。</li><li>用待清洗 Neon 枪头吸取上述反应液，<strong>室温孵育 15–20 min</strong>。</li><li>用 <strong>DNase I Stop Solution（50 mM EDTA in ddH₂O）</strong> 冲洗枪头 1 次终止反应。</li></ol><strong>2. 清洗、登记与风干保存</strong><ol style="margin:3px 0 8px 18px;"><li>用 <strong>ddH₂O 冲洗 3 次</strong>，再用 <strong>70% 乙醇冲洗 3 次</strong>。</li><li>反复空打移液器柱塞 <strong>10–15 次</strong> 吹干内部残液。</li><li>退入专用「Used Neon® Tips Box」：盒盖标注所用细胞系、DNA/RNA/蛋白、操作者姓名缩写及是否经 DNase 清洗；按<strong>行号记录复用次数</strong>，每列仅放 1 根枪头。</li><li>在生物安全柜/超净台内<strong>开盖风干 10 min</strong>。</li><li>乙醇清洗后务必<strong>静置 ≥ 12 h</strong> 确保残余乙醇完全挥发；再次使用前可先用无菌 ddH₂O 润洗 1 次。</li></ol><div style="margin-top:6px;font-size:11.5px;color:var(--text-sub);">原始参考文献：<a href="https://wiki.phagocytes.ca/index.php/Neon%C2%AE_Transfection_System" target="_blank" rel="noopener">Heit Lab Wiki — <em>Neon® Transfection System (Cleaning and Storage of Tips)</em> ↗</a></div></div></details>
       </div>
     </div>`;
     bindStep4Events(root); updateTimerBtns();
   }
 
   function bindStep4Events(root) {
-    document.getElementById('btnBenchMode').onclick = () => { state.benchMode = !state.benchMode; persist(true); };
-    document.getElementById('btnResetChecks').onclick = () => { state.protocol.checks = {}; persist(true); };
+    document.getElementById('btnBenchMode').onclick = () => { haptic('selection'); state.benchMode = !state.benchMode; persist(true); };
+    document.getElementById('btnResetChecks').onclick = () => { haptic('light'); state.protocol.checks = {}; persist(true); };
     document.getElementById('btnPrintProto').onclick = () => window.print();
     document.getElementById('btnProtoExport').onclick = openExportModal;
-    root.querySelectorAll('[data-chk]').forEach(cb => { cb.onchange = () => { if (!state.protocol.checks) state.protocol.checks = {}; state.protocol.checks[cb.dataset.chk] = cb.checked; cb.closest('.check-item').classList.toggle('done', cb.checked); E.saveStore(store); }; });
+    root.querySelectorAll('[data-chk]').forEach(cb => { cb.onchange = () => { haptic('selection'); if (!state.protocol.checks) state.protocol.checks = {}; state.protocol.checks[cb.dataset.chk] = cb.checked; cb.closest('.check-item').classList.toggle('done', cb.checked); E.saveStore(store); }; });
     root.querySelectorAll('[data-timer]').forEach(b => { b.onclick = e => { e.preventDefault(); e.stopPropagation(); toggleTimer(b.dataset.timer, b.dataset.label); }; });
     root.querySelectorAll('[data-out]').forEach(el => { el.onchange = () => { const id = el.dataset.out; if (!state.outcomes[id]) state.outcomes[id] = {}; state.outcomes[id][el.dataset.k] = el.value; E.saveStore(store); }; });
+    initExcelColResize(root.querySelector('#sec-extra .batch-excel'), 'outcomes');
     const tlAdd = document.getElementById('btnTlAdd'); if (tlAdd) tlAdd.onclick = () => openTimelineItemModal(-1);
     const tlRst = document.getElementById('btnTlReset'); if (tlRst) tlRst.onclick = () => { pushUndo(); state.protocol.timelineCustom = false; state.protocol.customTimeline = []; persist(true); showToast('已按当前参数重置时间线', true); };
     root.querySelectorAll('[data-tlmv]').forEach(b => { b.onclick = () => { pushUndo(); ensureCustomTimeline(); const arr = state.protocol.customTimeline, i = Number(b.dataset.i), j = i + Number(b.dataset.tlmv); if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; persist(true); }; });
     root.querySelectorAll('[data-tledit]').forEach(b => { b.onclick = () => openTimelineItemModal(Number(b.dataset.tledit)); });
     root.querySelectorAll('[data-tldel]').forEach(b => { b.onclick = () => { pushUndo(); ensureCustomTimeline(); state.protocol.customTimeline.splice(Number(b.dataset.tldel), 1); persist(true); showToast('已删除时间线节点', true); }; });
   }// ==================== MODALS CORE ====================
-  function openModal(title, bodyHtml, footerHtml = '') {
+  function openModal(title, bodyHtml, footerHtml = '', kind = '', size = false) {
+    activeModalKind = kind;
+    const dlg = document.querySelector('#modalBackdrop .modal-dialog');
+    if (dlg) {
+      dlg.classList.toggle('modal-wide', size === true || size === 'wide');
+      dlg.classList.toggle('modal-compact', size === 'compact');
+    }
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
     document.getElementById('modalFooter').innerHTML = footerHtml;
     document.getElementById('modalBackdrop').classList.remove('hidden');
   }
-  function closeModal() { document.getElementById('modalBackdrop').classList.add('hidden'); }
+  function closeModal(force = false) {
+    if (!force && activeModalKind === 'feedback') {
+      const msgEl = document.getElementById('fbMsg'), nmEl = document.getElementById('fbName');
+      const curMsg = msgEl ? msgEl.value.trim() : '';
+      if (curMsg) {
+        if (document.getElementById('fbDraftConfirm')) return;
+        const bar = document.createElement('div');
+        bar.id = 'fbDraftConfirm';
+        bar.className = 'draft-confirm-bar';
+        bar.innerHTML = '<span>检测到未提交的反馈内容，退出前要保留草稿吗？（刷新页面后自动清空）</span><div class="draft-confirm-actions"><button class="btn btn-primary btn-xs" id="fbKeepDraft">保留草稿并关闭</button><button class="btn btn-xs btn-danger-ghost" id="fbDropDraft">丢弃关闭</button><button class="btn btn-xs" id="fbStayEdit">继续编辑</button></div>';
+        document.getElementById('modalBody').prepend(bar);
+        haptic('warn');
+        document.getElementById('fbKeepDraft').onclick = () => { feedbackDraft = { name: nmEl ? nmEl.value : '', msg: msgEl ? msgEl.value : '' }; closeModal(true); showToast('已暂存反馈草稿（刷新后清空）'); };
+        document.getElementById('fbDropDraft').onclick = () => { feedbackDraft = null; closeModal(true); };
+        document.getElementById('fbStayEdit').onclick = () => { bar.remove(); if (msgEl) msgEl.focus(); };
+        return;
+      }
+      feedbackDraft = null;
+    }
+    activeModalKind = '';
+    document.getElementById('modalBackdrop').classList.add('hidden');
+  }
 
   function openTimelineItemModal(idx) {
     ensureCustomTimeline();
@@ -765,24 +959,31 @@
   function openDeductModal() {
     const rows = plan.stockDeductions.map(d => {
       const rem = d.remainingUl !== '' && Number.isFinite(Number(d.remainingUl)) ? Number(d.remainingUl) : null;
-      return `<tr><td><strong>${esc(d.name)}</strong></td><td class="num">${d.useUl} µL</td><td class="num">${rem === null ? '未登记' : `${rem} µL → ${E.round(Math.max(0, rem - d.useUl), 2)} µL`}</td></tr>`;
+      const after = rem === null ? null : E.round(rem - d.useUl, 2);
+      return `<tr><td><strong>${esc(d.name)}</strong></td><td class="num">${d.useUl} µL</td><td class="num" style="${after !== null && after < 0 ? 'color:var(--danger);font-weight:800;' : ''}">${rem === null ? '未填起始库存（跳过）' : `${rem} µL → ${Math.max(0, after)} µL${after < 0 ? ' (不足)' : ''}`}</td></tr>`;
     }).join('');
-    openModal('确认扣减试剂库存', `<div class="table-wrap"><table><thead><tr><th>试剂</th><th>本次消耗</th><th>余量变化</th></tr></thead><tbody>${rows}</tbody></table></div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnDoDeduct">确认扣减</button>`);
+    const prevTip = state.lastDeductedAt ? `<div class="alert alert-warn" style="margin-bottom:10px;"><div><strong>提示：</strong>本方案已于 ${esc(state.lastDeductedAt)} 执行过一次扣减，请注意避免重复扣减（也可在试剂库直接修改当前库存校准）。</div></div>` : '';
+    openModal('确认扣减试剂库存', `${prevTip}<div class="table-wrap"><table><thead><tr><th>试剂</th><th>本次预计消耗</th><th>库存变化</th></tr></thead><tbody>${rows}</tbody></table></div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnDoDeduct">确认扣减</button>`);
     document.getElementById('btnDoDeduct').onclick = () => {
       pushUndo();
       plan.stockDeductions.forEach(d => { const list = store.reagents[d.category]; const it = list && list.find(x => x.id === d.id); if (it && it.remainingUl !== '' && Number.isFinite(Number(it.remainingUl))) it.remainingUl = E.round(Math.max(0, Number(it.remainingUl) - d.useUl), 2); });
-      closeModal(); persist(true); showToast('已完成余量扣减', true);
+      state.lastDeductedAt = new Date().toLocaleString('zh-CN', { hour12: false });
+      haptic('success'); closeModal(true); persist(true); showToast('已完成库存扣减', true);
     };
   }
 
   function openProjectModal() {
-    const rows = store.projects.map(p => `<tr><td><strong>${esc(p.projectName)}</strong>${p.id === state.id ? ' <span class="pill pill-blue">当前</span>' : ''}</td><td class="muted-num">${(p.samples || []).length} 样本</td><td style="text-align:right;white-space:nowrap;"><button class="btn btn-xs" data-psel="${p.id}">切换</button> <button class="btn btn-xs" data-pdup="${p.id}">复制</button>${store.projects.length > 1 ? ` <button class="btn btn-xs btn-danger-ghost" data-pdel="${p.id}">删</button>` : ''}</td></tr>`).join('');
-    openModal('实验方案管理', `<div style="display:flex;gap:8px;margin-bottom:10px;"><input class="input" id="newProjName" placeholder="新方案名称，如 Jurkat KO 筛选..." /><button class="btn btn-primary btn-sm" id="btnCreateProj">新建方案</button></div><div class="table-wrap"><table><tbody>${rows}</tbody></table></div>`, `<button class="btn" onclick="NeonApp.closeModal()">关闭</button>`);
-    document.getElementById('btnCreateProj').onclick = () => { const nm = document.getElementById('newProjName').value.trim() || `新方案 ${store.projects.length + 1}`; pushUndo(); const np = E.createDefaultProject(nm, store.cells, store.reagents); store.projects.push(np); store.activeProjectId = np.id; closeModal(); persist(true); };
+    const q = (projSearchTerm || '').trim().toLowerCase();
+    const filtered = store.projects.filter(p => !q || `${p.projectName} ${p.operatorName || ''} ${p.updatedAt || p.createdAt || ''}`.toLowerCase().includes(q));
+    const rows = filtered.length ? filtered.map(p => `<tr><td><strong>${esc(p.projectName)}</strong>${p.id === state.id ? ' <span class="pill pill-blue">当前</span>' : ''}</td><td>${esc(p.operatorName || '-')}</td><td class="muted-num" style="white-space:nowrap;">${esc(p.updatedAt || p.createdAt || '-')}</td><td class="muted-num" style="white-space:nowrap;">${(p.samples || []).length} 样本</td><td style="text-align:right;white-space:nowrap;"><button class="btn btn-xs" data-psel="${p.id}">切换</button> <button class="btn btn-xs" data-pdup="${p.id}">复制</button>${store.projects.length > 1 ? ` <button class="btn btn-xs btn-danger-ghost" data-pdel="${p.id}">删</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--text-sub);padding:14px 0;">未找到匹配方案</td></tr>';
+    openModal(`实验方案管理（共 ${store.projects.length} 个）`, `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><input class="search-input" style="flex:1;min-width:160px;" id="projSearch" value="${esc(projSearchTerm)}" placeholder="🔍 搜索方案名 / 操作人 / 日期..." /><input class="input" style="flex:1.2;min-width:170px;" id="newProjName" placeholder="新方案名称，如 Jurkat KO 筛选..." /><button class="btn btn-primary btn-sm" id="btnCreateProj">新建方案</button></div><div class="table-wrap"><table><thead><tr><th>方案名称</th><th>操作人</th><th>日期</th><th>规模</th><th style="text-align:right;">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`, `<button class="btn" onclick="NeonApp.closeModal()">关闭</button>`);
+    const ps = document.getElementById('projSearch');
+    if (ps) ps.oninput = e => { projSearchTerm = e.target.value; openProjectModal(); const x = document.getElementById('projSearch'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } };
+    document.getElementById('btnCreateProj').onclick = () => { haptic('light'); const nm = document.getElementById('newProjName').value.trim() || `新方案 ${store.projects.length + 1}`; pushUndo(); const np = E.createDefaultProject(nm, store.cells, store.reagents, store.operatorName || ''); store.projects.push(np); store.activeProjectId = np.id; closeModal(true); persist(true); };
     const mb = document.getElementById('modalBody');
-    mb.querySelectorAll('[data-psel]').forEach(b => { b.onclick = () => { store.activeProjectId = b.dataset.psel; closeModal(); persist(true); }; });
-    mb.querySelectorAll('[data-pdup]').forEach(b => { b.onclick = () => { const src = store.projects.find(x => x.id === b.dataset.pdup); if (!src) return; pushUndo(); const cp = JSON.parse(JSON.stringify(src)); cp.id = E.uid('proj'); cp.projectName = `${src.projectName} (副本)`; store.projects.push(cp); store.activeProjectId = cp.id; closeModal(); persist(true); }; });
-    mb.querySelectorAll('[data-pdel]').forEach(b => { b.onclick = () => { if (store.projects.length <= 1) return; pushUndo(); store.projects = store.projects.filter(x => x.id !== b.dataset.pdel); if (store.activeProjectId === b.dataset.pdel) store.activeProjectId = store.projects[0].id; persist(true); openProjectModal(); }; });
+    mb.querySelectorAll('[data-psel]').forEach(b => { b.onclick = () => { haptic('selection'); store.activeProjectId = b.dataset.psel; closeModal(true); persist(true); }; });
+    mb.querySelectorAll('[data-pdup]').forEach(b => { b.onclick = () => { const src = store.projects.find(x => x.id === b.dataset.pdup); if (!src) return; haptic('light'); pushUndo(); const cp = JSON.parse(JSON.stringify(src)); const today = new Date().toISOString().slice(0, 10); cp.id = E.uid('proj'); cp.projectName = `${src.projectName} (副本)`; cp.operatorName = (store.operatorName || src.operatorName || '').trim(); cp.createdAt = today; cp.updatedAt = today; store.projects.push(cp); store.activeProjectId = cp.id; closeModal(true); persist(true); }; });
+    mb.querySelectorAll('[data-pdel]').forEach(b => { b.onclick = () => { if (store.projects.length <= 1) return; haptic('warn'); pushUndo(); store.projects = store.projects.filter(x => x.id !== b.dataset.pdel); if (store.activeProjectId === b.dataset.pdel) store.activeProjectId = store.projects[0].id; persist(true); openProjectModal(); }; });
   }
 
   function openDataModal() {
@@ -817,40 +1018,76 @@
     reagentTab = tab;
     const q = (libSearchTerm || '').trim().toLowerCase(), list = store.reagents[tab] || [];
     const filtered = list.map((it, i) => ({ it, i })).filter(({ it }) => !q || JSON.stringify(it).toLowerCase().includes(q));
-    const head = tab === 'cas9' ? '<th>名称</th><th>公司/货号</th><th>mg/mL</th><th>剩余(µL)</th><th>详情</th><th></th>'
-      : tab === 'sgrnas' ? '<th>名称</th><th>靶基因</th><th>100µM水</th><th>剩余(µL)</th><th>详情</th><th></th>'
-      : '<th>名称</th><th>类型</th><th>靶基因</th><th>剩余(µL)</th><th>详情</th><th></th>';
+    const inv = !!state.config.trackInventory, cas9Um = (store.unitPrefs?.cas9 || 'mg') === 'uM', oligoNg = (store.unitPrefs?.oligo || 'uM') === 'ng';
+    const getUseUl = it => tab === 'cas9' ? (plan.cas9UseMap.get(it.id) || 0) : tab === 'sgrnas' ? (plan.sgStatusMap.get(it.id)?.stockTakeUl || 0) : (plan.donorStatusMap.get(it.id) || 0);
+    const stockHead = inv ? `<th style="width:92px;" title="当前管内起始/剩余体积 (µL)；可随时手动改写强制校准；点击 ↙ 可一键填入 100µM 溶解体积">当前库存(µL)</th><th style="width:68px;" title="当前实验方案自动计算出的本次预计消耗量 (µL)">本次消耗</th><th style="width:72px;" title="当前库存 − 本次消耗；负值自动标红预警">预计余量</th>` : '';
+    const renderStockCells = (it, i) => {
+      if (!inv) return '';
+      const use = getUseUl(it), hasCur = it.remainingUl !== '' && it.remainingUl != null && Number.isFinite(Number(it.remainingUl)), cur = hasCur ? Number(it.remainingUl) : null, rem = hasCur ? E.round(cur - use, 2) : null;
+      const canFill = (tab === 'sgrnas' || (tab === 'donors' && it.type !== 'dsDNA')) && Number(it.volFor100uM) > 0;
+      const remCls = rem === null ? 'ex-calc-cell' : (rem < 0 ? 'ex-bad' : 'ex-ok');
+      return `<td><div class="ex-stock-cell"><input type="number" step="0.5" class="ex-in ex-num" data-ri="${i}" data-k="remainingUl" value="${esc(it.remainingUl ?? '')}" placeholder="填起始" title="当前库存 (µL)，可随时手动校准" />${canFill ? `<button type="button" class="ex-fill-btn" data-rfill="${i}" title="一键填入 100µM 溶解体积 (${it.volFor100uM} µL)">↙</button>` : ''}</div></td><td class="ex-calc-cell"><div class="ex-readonly">${use > 0 ? use : '-'}</div></td><td class="${remCls}"><div class="ex-readonly">${rem === null ? '-' : rem}</div></td>`;
+    };
+    const head = tab === 'cas9'
+      ? `<th style="width:180px;">名称</th><th style="width:90px;">公司</th><th style="width:108px;">货号</th><th style="width:96px;" title="当前单位：${cas9Um ? 'µM（自动同步 mg/mL）' : 'mg/mL（自动同步 µM）'}">${cas9Um ? '浓度(µM)' : '浓度(mg/mL)'}</th><th style="width:92px;" title="Cas9 蛋白分子量 (kDa)，默认 IDT 161.3 kDa">分子量(kDa)</th><th style="width:76px;" title="储存液甘油占比 (%)，用于体系甘油安全预警">甘油(%)</th>${stockHead}<th style="width:32px;"></th>`
+      : tab === 'sgrnas'
+      ? `<th style="width:120px;">名称</th><th style="width:88px;">靶基因</th><th style="width:124px;" title="加多少 µL 无酶水可将干粉溶解至 100 µM 母液">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:92px;" title="按合成全长 (nt) 换算的 100 µM 对应 ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:190px;" title="5'→3' 靶向 Spacer 序列（通常 20 nt）">5'→3' 靶向序列</th><th style="width:70px;" title="实际化学合成的 sgRNA 全长 (nt)，默认 100 nt，不影响 20 nt 靶向序列">全长(nt)</th><th style="width:155px;" title="测序验证正向引物 (5'→3')">F引物 (5'→3')</th><th style="width:155px;" title="测序验证反向引物 (5'→3')">R引物 (5'→3')</th><th style="width:68px;" title="PCR 扩增产物预期大小 (bp)">产物(bp)</th>${stockHead}<th style="width:32px;"></th>`
+      : `<th style="width:136px;">名称</th><th style="width:78px;">类型</th><th style="width:88px;">靶基因</th><th style="width:126px;" title="ssODN 填 100µM 加水量 (µL)；dsDNA 填 总干粉(ng) / 母液(ng/µL)">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:96px;" title="ssODN 按 5\'→3\' 序列精确分子量换算的 100µM ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:280px;" title="5'→3' Donor 序列（粘贴后自动统计长度并用于精确换算）">5'→3' 序列</th><th style="width:76px;" title="单链 ssODN 为 nt，双链 dsDNA 为 bp；填序列自动计算，也可手改">长度(nt/bp)</th>${stockHead}<th style="width:32px;"></th>`;
     const rows = filtered.map(({ it, i }) => {
-      const exp = expandedLibRows.has(it.id);
-      const main = tab === 'cas9'
-        ? `<td><input class="table-input table-input-text" style="width:116px;" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td style="white-space:nowrap;"><input class="table-input table-input-text" style="width:62px;" data-ri="${i}" data-k="company" value="${esc(it.company || '')}" /> <input class="table-input table-input-text" style="width:76px;" data-ri="${i}" data-k="catalogNo" value="${esc(it.catalogNo || '')}" /></td><td><input type="number" step="0.1" class="table-input" data-ri="${i}" data-k="concMgMl" value="${it.concMgMl}" /></td>`
-        : tab === 'sgrnas'
-        ? `<td><input class="table-input table-input-text" style="width:124px;" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><input class="table-input table-input-text" style="width:86px;" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" /></td><td><input type="number" step="0.1" class="table-input" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" /></td>`
-        : `<td><input class="table-input table-input-text" style="width:136px;" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><select class="table-select" data-ri="${i}" data-k="type"><option value="ssODN" ${it.type !== 'dsDNA' ? 'selected' : ''}>ssODN</option><option value="dsDNA" ${it.type === 'dsDNA' ? 'selected' : ''}>dsDNA</option></select></td><td><input class="table-input table-input-text" style="width:86px;" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" /></td>`;
-      const detail = tab === 'cas9'
-        ? `<div class="form-grid"><div class="field"><label>分子量 (kDa)</label><input type="number" step="0.1" class="input" data-ri="${i}" data-k="mwKda" value="${it.mwKda || 161.3}" /></div><div class="field"><label>甘油 (%)</label><input type="number" class="input" data-ri="${i}" data-k="glycerolPct" value="${it.glycerolPct ?? 50}" /></div></div>`
-        : tab === 'sgrnas'
-        ? `<div class="form-grid"><div class="field" style="grid-column:1/-1;"><label>Spacer / sgRNA 序列</label><input class="input" data-ri="${i}" data-k="seq" value="${esc(it.seq || '')}" /></div><div class="field"><label>F 引物</label><input class="input" data-ri="${i}" data-k="primerF" value="${esc(it.primerF || '')}" /></div><div class="field"><label>R 引物</label><input class="input" data-ri="${i}" data-k="primerR" value="${esc(it.primerR || '')}" /></div><div class="field"><label>扩增子 (bp)</label><input class="input" data-ri="${i}" data-k="ampliconBp" value="${esc(it.ampliconBp || '')}" /></div></div>`
-        : `<div class="form-grid"><div class="field" style="grid-column:1/-1;"><label>Donor 序列</label><textarea class="input" rows="2" data-ri="${i}" data-k="seq">${esc(it.seq || '')}</textarea></div>${it.type === 'dsDNA' ? `<div class="field"><label>总干粉 (ng)</label><input type="number" class="input" data-ri="${i}" data-k="dsTotalNg" value="${it.dsTotalNg || 1000}" /></div><div class="field"><label>母液 (ng/µL)</label><input type="number" class="input" data-ri="${i}" data-k="stockNgUl" value="${it.stockNgUl || 1000}" /></div><div class="field"><label>用量 (ng/10µL)</label><input type="number" class="input" data-ri="${i}" data-k="dsTargetNg10" value="${it.dsTargetNg10 || 500}" /></div>` : `<div class="field"><label>100µM 水 (µL)</label><input type="number" step="0.1" class="input" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" /></div><div class="field"><label>自定义 (µM)</label><input type="number" class="input" data-ri="${i}" data-k="altTarget_uM" value="${it.altTarget_uM || 72}" /></div>`}</div>`;
-      return `<tr>${main}<td><input type="number" step="0.5" class="table-input" style="width:58px;" data-ri="${i}" data-k="remainingUl" value="${esc(it.remainingUl ?? '')}" placeholder="-" /></td><td><button class="btn btn-xs" data-rexp="${it.id}">${exp ? '收起' : '展开'}</button></td><td>${list.length > 1 ? `<button class="row-del-btn" data-rdel="${i}">×</button>` : ''}</td></tr>${exp ? `<tr class="sub-row"><td colspan="6">${detail}</td></tr>` : ''}`;
+      const delTd = `<td><div class="ex-act">${list.length > 1 ? `<button class="row-del-btn" data-rdel="${i}" title="删除">×</button>` : ''}</div></td>`;
+      if (tab === 'cas9') {
+        const umV = E.round(E.cas9MgToUm(it.concMgMl, it.mwKda), 1);
+        const cCell = cas9Um
+          ? `<td><input type="number" step="0.5" class="ex-in ex-num" data-rcas9um="${i}" value="${umV}" title="≈ ${it.concMgMl} mg/mL" /></td>`
+          : `<td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="concMgMl" value="${it.concMgMl}" title="≈ ${umV} µM" /></td>`;
+        return `<tr><td><input class="ex-in" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="company" value="${esc(it.company || '')}" placeholder="IDT" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="catalogNo" value="${esc(it.catalogNo || '')}" placeholder="货号" /></td>${cCell}<td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="mwKda" value="${it.mwKda || 161.3}" /></td><td><input type="number" class="ex-in ex-num" data-ri="${i}" data-k="glycerolPct" value="${it.glycerolPct ?? 50}" /></td>${renderStockCells(it, i)}${delTd}</tr>`;
+      }
+      if (tab === 'sgrnas') {
+        const sLen = it.synthLen || 100, ngCell = oligoNg ? `<td class="ex-calc-cell"><div class="ex-readonly">≈ ${E.oligoUmToNgUl(100, E.calcSgRnaMwKda(sLen))}</div></td>` : '';
+        return `<tr><td><input class="ex-in" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" placeholder="基因" /></td><td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" /></td>${ngCell}<td><input class="ex-in ex-mono" data-ri="${i}" data-k="seq" value="${esc(it.seq || '')}" title="${esc(it.seq || '')}" placeholder="5'→3' 20nt Spacer" /></td><td><input type="number" min="20" max="300" class="ex-in ex-num" data-ri="${i}" data-k="synthLen" value="${sLen}" title="合成全长 (${sLen} nt)" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerF" value="${esc(it.primerF || '')}" title="${esc(it.primerF || '')}" placeholder="5'→3' F" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerR" value="${esc(it.primerR || '')}" title="${esc(it.primerR || '')}" placeholder="5'→3' R" /></td><td><input type="number" class="ex-in ex-num" data-ri="${i}" data-k="ampliconBp" value="${esc(it.ampliconBp || '')}" placeholder="bp" /></td>${renderStockCells(it, i)}${delTd}</tr>`;
+      }
+      const isDs = it.type === 'dsDNA', dnMw = !isDs ? E.calcSsDnaMwKda(it.seq, it.seqLen) : 0;
+      const dissCell = isDs
+        ? `<td><div class="ex-pair"><input type="number" step="50" class="ex-in ex-num" data-ri="${i}" data-k="dsTotalNg" value="${it.dsTotalNg || 1000}" placeholder="总ng" title="总干粉 (ng)" /><input type="number" step="50" class="ex-in ex-num" data-ri="${i}" data-k="stockNgUl" value="${it.stockNgUl || 1000}" placeholder="ng/µL" title="母液 (ng/µL)" /></div></td>`
+        : `<td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" title="100µM 加水量 (µL)" /></td>`;
+      const ngCell = oligoNg ? `<td class="ex-calc-cell"><div class="ex-readonly">${isDs ? `${it.stockNgUl || 1000} ng/µL` : (dnMw ? E.oligoUmToNgUl(100, dnMw) : '<span class="ex-hint">填序列/长度</span>')}</div></td>` : '';
+      const lenUnit = isDs ? 'bp' : 'nt';
+      return `<tr><td><input class="ex-in" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><select class="ex-sel" data-ri="${i}" data-k="type"><option value="ssODN" ${!isDs ? 'selected' : ''}>ssODN</option><option value="dsDNA" ${isDs ? 'selected' : ''}>dsDNA</option></select></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" placeholder="基因" /></td>${dissCell}${ngCell}<td><input class="ex-in ex-mono" data-ri="${i}" data-k="seq" value="${esc(it.seq || '')}" title="${esc(it.seq || '')}" placeholder="5'→3' ${lenUnit} 序列" /></td><td><input type="number" min="1" class="ex-in ex-num" data-ri="${i}" data-k="seqLen" value="${esc(it.seqLen ?? '')}" placeholder="${lenUnit}" title="长度 (${lenUnit})" /></td>${renderStockCells(it, i)}${delTd}</tr>`;
     }).join('');
+    const unitSeg = renderUnitSegHtml(tab === 'cas9' ? 'cas9' : 'oligo', '显示单位');
+    const unitHint = (tab === 'sgrnas' && oligoNg) ? '<div class="muted-num" style="margin-top:6px;">提示：sgRNA 的 ng/µL 默认按合成全长 <strong>100 nt</strong>（约 32.4 kDa）换算，可在「全长(nt)」列修改；底层 RNP 配液比例不变。</div>' : ((tab === 'donors' && oligoNg) ? '<div class="muted-num" style="margin-top:6px;">提示：ssODN 粘贴 5\'→3\' 序列后自动按精确碱基分子量换算 ng/µL（未填序列时也可直接填 nt 长度估算）。</div>' : '');
+    const footHtml = `${inv ? '<button class="btn btn-secondary" id="btnLibDeduct">确认扣减本次库存</button>' : ''}<button class="btn btn-primary" onclick="NeonApp.closeModal()">完成</button>`;
     openModal('共享试剂库（sgRNA / Donor / Cas9）',
-      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><div class="tab-pills">${[['sgrnas', 'sgRNA'], ['donors', 'Donor'], ['cas9', 'Cas9']].map(([k, l]) => `<button class="tab-pill${tab === k ? ' active' : ''}" data-rtab="${k}">${l} (${store.reagents[k].length})</button>`).join('')}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="chkTrackInv" ${state.config.trackInventory ? 'checked' : ''} /> 启用余量校验</label><input class="search-input" id="libSearch" value="${esc(libSearchTerm)}" placeholder="🔍 搜名称/基因/序列..." /><button class="btn btn-primary btn-xs" id="btnAddReag">＋ 新增</button></div></div>
-      <div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`, `<button class="btn btn-primary" onclick="NeonApp.closeModal()">完成</button>`);
+      `<div class="reag-toolbar"><div class="tab-pills">${[['sgrnas', 'sgRNA'], ['donors', 'Donor'], ['cas9', 'Cas9']].map(([k, l]) => `<button class="tab-pill${tab === k ? ' active' : ''}" data-rtab="${k}">${l} (${store.reagents[k].length})</button>`).join('')}</div><div class="reag-toolbar-right">${unitSeg}<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkTrackInv" ${inv ? 'checked' : ''} /> 启用余量校验</label><input class="search-input" id="libSearch" value="${esc(libSearchTerm)}" placeholder="🔍 搜名称/基因/序列..." /><button class="btn btn-primary btn-xs" id="btnAddReag">＋ 新增</button></div></div>
+      <div class="table-wrap"><table class="batch-excel sticky-first"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>${unitHint}`, footHtml, 'reagent', (tab === 'cas9' && !inv) ? 'compact' : 'wide');
     const mb = document.getElementById('modalBody');
-    mb.querySelectorAll('[data-rtab]').forEach(b => { b.onclick = () => openReagentModal(b.dataset.rtab); });
-    document.getElementById('chkTrackInv').onchange = e => { state.config.trackInventory = e.target.checked; persist(true); };
+    mb.querySelectorAll('[data-rtab]').forEach(b => { b.onclick = () => { haptic('selection'); openReagentModal(b.dataset.rtab); }; });
+    mb.querySelectorAll('[data-useg] button').forEach(b => { b.onclick = () => { const k = b.closest('[data-useg]').dataset.useg, v = b.dataset.uval; if (store.unitPrefs[k] === v) return; haptic('selection'); store.unitPrefs[k] = v; E.saveStore(store); renderAll(); openReagentModal(tab); if (k === 'oligo' && v === 'ng') showToast(tab === 'sgrnas' ? 'sgRNA 默认按 100 nt 换算，可在全长列调整' : 'ssODN 填序列后自动精确换算 ng/µL'); }; });
+    mb.querySelectorAll('.batch-excel th[title]').forEach(th => { th.onclick = () => { if (th.closest('table')?._justResized) return; haptic('selection'); showToast(`【${th.textContent.trim()}】${th.getAttribute('title')}`); }; });
+    initExcelColResize(mb.querySelector('.batch-excel'), 'reag_' + tab);
+    document.getElementById('chkTrackInv').onchange = e => { haptic('selection'); state.config.trackInventory = e.target.checked; persist(true); openReagentModal(tab); };
     document.getElementById('libSearch').oninput = e => { libSearchTerm = e.target.value; openReagentModal(tab); const x = document.getElementById('libSearch'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } };
+    const ld = document.getElementById('btnLibDeduct'); if (ld) ld.onclick = openDeductModal;
     document.getElementById('btnAddReag').onclick = () => {
-      pushUndo();
+      haptic('light'); pushUndo();
       if (tab === 'cas9') store.reagents.cas9.push({ id: E.uid('cas9'), name: `Cas9-${list.length + 1}`, company: '', catalogNo: '', concMgMl: 10, mwKda: 161.3, glycerolPct: 50, remainingUl: '' });
-      else if (tab === 'sgrnas') store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${list.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' });
-      else store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${list.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, remainingUl: '', targetGene: '', seq: '' });
+      else if (tab === 'sgrnas') store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${list.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' });
+      else store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${list.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' });
       persist(true); openReagentModal(tab);
     };
-    mb.querySelectorAll('[data-rexp]').forEach(b => { b.onclick = () => { const id = b.dataset.rexp; expandedLibRows.has(id) ? expandedLibRows.delete(id) : expandedLibRows.add(id); openReagentModal(tab); }; });
-    mb.querySelectorAll('[data-ri]').forEach(el => { el.onchange = () => { const it = list[Number(el.dataset.ri)]; if (!it) return; pushUndo(); it[el.dataset.k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value; persist(true); if (el.dataset.k === 'type') openReagentModal(tab); }; });
-    mb.querySelectorAll('[data-rdel]').forEach(b => { b.onclick = () => { pushUndo(); list.splice(Number(b.dataset.rdel), 1); repairReferences(); persist(true); openReagentModal(tab); }; });
+    mb.querySelectorAll('[data-rcas9um]').forEach(el => { el.onchange = () => { const c = list[Number(el.dataset.rcas9um)]; if (!c) return; pushUndo(); c.concMgMl = E.cas9UmToMg(Math.max(0.1, Number(el.value) || 62), c.mwKda); persist(true); openReagentModal(tab); }; });
+    mb.querySelectorAll('[data-rfill]').forEach(b => { b.onclick = () => { const it = list[Number(b.dataset.rfill)]; if (!it) return; haptic('light'); pushUndo(); it.remainingUl = Number(it.volFor100uM) || ''; persist(true); openReagentModal(tab); showToast(`已填入起始库存 ${it.remainingUl} µL`); }; });
+    mb.querySelectorAll('[data-ri]').forEach(el => {
+      el.onchange = () => {
+        const it = list[Number(el.dataset.ri)]; if (!it) return;
+        pushUndo();
+        it[el.dataset.k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+        if (tab === 'donors' && el.dataset.k === 'seq') { const ln = E.cleanSeqLen(el.value); it.seqLen = ln > 0 ? ln : ''; }
+        persist(true);
+        if (['type', 'remainingUl', 'volFor100uM', 'synthLen', 'seq', 'seqLen', 'mwKda', 'concMgMl', 'stockNgUl'].includes(el.dataset.k)) openReagentModal(tab);
+      };
+    });
+    mb.querySelectorAll('[data-rdel]').forEach(b => { b.onclick = () => { haptic('warn'); pushUndo(); list.splice(Number(b.dataset.rdel), 1); repairReferences(); persist(true); openReagentModal(tab); }; });
   }// ==================== EXPORT, FEEDBACK, CHANGELOG & INIT ====================
   function openExportModal() {
     openModal('导出 / 打印中心',
@@ -877,15 +1114,18 @@
   }
 
   function openFeedbackModal() {
-    openModal('意见反馈', `<div class="form-grid" style="grid-template-columns:1fr;"><div class="field"><label>你的称呼（选填）</label><input class="input" id="fbName" value="${esc(store.operatorName || '')}" placeholder="自动带入操作者姓名" /></div><div class="field"><label>反馈 / 建议内容</label><textarea class="input" id="fbMsg" rows="4" placeholder="欢迎反馈 Bug、新细胞参数或功能建议..."></textarea></div></div><div class="muted-num" style="margin-top:6px;">仅发送上述留言与当前版本号（${APP_VERSION}），不会上传任何实验数据或序列。</div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnSendFb">提交反馈</button>`);
+    const initName = feedbackDraft ? feedbackDraft.name : (store.operatorName || '');
+    const initMsg = feedbackDraft ? feedbackDraft.msg : '';
+    const draftTip = initMsg ? '<div class="muted-num" style="margin-bottom:8px;color:var(--primary);">已恢复暂存草稿（刷新页面后自动清空）。</div>' : '';
+    openModal('意见反馈', `${draftTip}<div class="form-grid" style="grid-template-columns:1fr;"><div class="field"><label>你的称呼（选填）</label><input class="input" id="fbName" value="${esc(initName)}" placeholder="自动带入操作者姓名" /></div><div class="field"><label>反馈 / 建议内容</label><textarea class="input" id="fbMsg" rows="4" placeholder="欢迎反馈 Bug、新细胞参数或功能建议...">${esc(initMsg)}</textarea></div></div><div class="muted-num" style="margin-top:6px;">仅发送上述留言与当前版本号（${APP_VERSION}），不会上传任何实验数据或序列。</div>`, `<button class="btn" onclick="NeonApp.closeModal()">取消</button><button class="btn btn-primary" id="btnSendFb">提交反馈</button>`, 'feedback');
     document.getElementById('btnSendFb').onclick = async () => {
       const msg = document.getElementById('fbMsg').value.trim(), nm = document.getElementById('fbName').value.trim();
-      if (!msg) { showToast('请输入反馈内容'); return; }
+      if (!msg) { haptic('warn'); showToast('请输入反馈内容'); return; }
       const btn = document.getElementById('btnSendFb'); btn.disabled = true; btn.textContent = '发送中...';
       try {
         const res = await fetch('https://api.web3forms.com/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access_key: WEB3FORMS_KEY, subject: `Neon NxT ${APP_VERSION} Feedback`, name: nm || 'Anonymous', message: msg }) });
-        if (res.ok) { closeModal(); showToast('感谢反馈，已发送！'); } else { throw new Error('fail'); }
-      } catch (e) { btn.disabled = false; btn.textContent = '提交反馈'; showToast('发送失败，请检查网络'); }
+        if (res.ok) { feedbackDraft = null; haptic('success'); closeModal(true); showToast('感谢反馈，已发送！'); } else { throw new Error('fail'); }
+      } catch (e) { btn.disabled = false; btn.textContent = '提交反馈'; haptic('warn'); showToast('发送失败，请检查网络'); }
     };
   }
 
@@ -901,16 +1141,16 @@
     document.getElementById('btnRedo').onclick = doRedo;
     document.getElementById('btnOpenReagentLib').onclick = () => openReagentModal('sgrnas');
     document.getElementById('btnOpenCellLib').onclick = () => openCellModal(false);
-    document.getElementById('btnThemeToggle').onclick = () => { store.theme = store.theme === 'dark' ? 'light' : 'dark'; applyTheme(); E.saveStore(store); };
+    document.getElementById('btnThemeToggle').onclick = () => { haptic('selection'); store.theme = store.theme === 'dark' ? 'light' : 'dark'; applyTheme(); E.saveStore(store); };
     document.getElementById('btnQuickExport').onclick = openExportModal;
     document.getElementById('btnOpenData').onclick = openDataModal;
     document.getElementById('btnOpenFeedback').onclick = openFeedbackModal;
     const ffb = document.getElementById('btnFooterFeedback'); if (ffb) ffb.onclick = openFeedbackModal;
     const fcl = document.getElementById('btnFooterChangelog'); if (fcl) fcl.onclick = openChangelogModal;
-    document.getElementById('btnResetDemo').onclick = () => { if (!confirm('确定恢复当前方案为默认 THP-1 示例？')) return; pushUndo(); const np = E.createDefaultProject('THP-1 RNP 电转方案', store.cells, store.reagents); const i = store.projects.findIndex(p => p.id === state.id); if (i >= 0) store.projects[i] = np; store.activeProjectId = np.id; persist(true); showToast('已恢复示例', true); };
-    const ni = document.getElementById('projectNameInput'); ni.oninput = () => { state.projectName = ni.value; E.saveStore(store); renderProjectSelect(); };
-    const oi = document.getElementById('operatorInput'); if (oi) oi.oninput = () => { store.operatorName = oi.value; E.saveStore(store); };
-    document.getElementById('btnCloseModal').onclick = closeModal;
+    document.getElementById('btnResetDemo').onclick = () => { if (!confirm('确定恢复当前方案为默认 THP-1 示例？')) return; haptic('warn'); pushUndo(); const np = E.createDefaultProject('THP-1 RNP 电转方案', store.cells, store.reagents, store.operatorName || ''); const i = store.projects.findIndex(p => p.id === state.id); if (i >= 0) store.projects[i] = np; store.activeProjectId = np.id; persist(true); showToast('已恢复示例', true); };
+    const ni = document.getElementById('projectNameInput'); ni.oninput = () => { state.projectName = ni.value; touchProjectMeta(); E.saveStore(store); renderProjectSelect(); };
+    const oi = document.getElementById('operatorInput'); if (oi) oi.oninput = () => { store.operatorName = oi.value; if (state && oi.value.trim()) state.operatorName = oi.value.trim(); E.saveStore(store); };
+    document.getElementById('btnCloseModal').onclick = () => closeModal();
     document.getElementById('modalBackdrop').onclick = e => { if (e.target.id === 'modalBackdrop') closeModal(); };
     document.getElementById('tocMobileFab').onclick = () => document.getElementById('protoToc').classList.toggle('open-overlay');
     const btt = document.getElementById('btnBackToTop'); btt.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });

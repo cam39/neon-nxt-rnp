@@ -90,6 +90,12 @@
     plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl]));
     out.push([], ['细胞/亚株', 'Buffer', '计划/10uL', '总细胞(x10^6)', '吸取公式', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
     plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.totalCellsM, `${cg.totalCellsM}/C mL`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
+    const oc = project.outcomes || {};
+    const filledOc = plan.reactions.filter(r => { const o = oc[r.rxnId]; return o && (o.viab || o.ko || o.ki || o.note || (o.status && o.status !== '正常')); });
+    if (filledOc.length) {
+      out.push([], ['结果回填-孔位', '样本', '电转状态', '活率(%)', 'KO/Indel(%)', 'KI(%)', '备注']);
+      filledOc.forEach(r => { const o = oc[r.rxnId] || {}; out.push([r.wellKey || '-', r.label, o.status || '正常', o.viab || '', o.ko || '', r.editType === 'KI' ? (o.ki || '') : '-', o.note || '']); });
+    }
     triggerDownload(safeName(project, 'full', 'csv'), '\uFEFF' + out.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv;charset=utf-8');
   }
 
@@ -115,10 +121,17 @@
     }
     if (modules.order) { const { headers, rows } = getKeySummaryRows(project, plan); md.push('## 四、上样顺序与关键参数', `| ${headers.join(' | ')} |`, `| ${headers.map(() => ':---').join(' | ')} |`); rows.forEach(r => md.push(`| ${r.join(' | ')} |`)); md.push(''); }
     if (modules.timeline) { md.push('## 五、电转后细胞培养与检测时间线'); timelineItems.forEach(t => md.push(`- [ ] **${t.time}**：${t.text}`)); md.push(''); }
+    const oc = project.outcomes || {};
+    const filledOc = plan.reactions.filter(r => { const o = oc[r.rxnId]; return o && (o.viab || o.ko || o.ki || o.note || (o.status && o.status !== '正常')); });
+    if (filledOc.length) {
+      md.push('## 实验结果回填记录', '| 孔位 | 样本 | 电转状态 | 活率 (%) | KO/Indel (%) | KI (%) | 备注 |', '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
+      filledOc.forEach(r => { const o = oc[r.rxnId] || {}; md.push(`| ${r.wellKey || '-'} | ${r.label} | ${o.status || '正常'} | ${o.viab || '-'} | ${o.ko || '-'} | ${r.editType === 'KI' ? (o.ki || '-') : '-'} | ${o.note || '-'} |`); });
+      md.push('');
+    }
     const arch = [];
-    store.reagents.cas9.forEach(c => { if (c.company || c.catalogNo) arch.push(`- **${c.name}**：${c.company || '-'} #${c.catalogNo || '-'} (${c.concMgMl} mg/mL)`); });
-    store.reagents.sgrnas.forEach(g => { if (g.seq || g.targetGene || g.primerF || g.primerR) arch.push(`- **${g.name}**（${g.targetGene || '-'}）：序列 \`${g.seq || '-'}\` ｜ F：\`${g.primerF || '-'}\` ｜ R：\`${g.primerR || '-'}\` ｜ ${g.ampliconBp || '-'} bp`); });
-    store.reagents.donors.forEach(d => { if (d.seq || d.targetGene) arch.push(`- **${d.name}**（${d.targetGene || '-'}）：序列 \`${d.seq || '-'}\``); });
+    store.reagents.cas9.forEach(c => { if (c.company || c.catalogNo) arch.push(`- **${c.name}**：${c.company || '-'} #${c.catalogNo || '-'} (${c.concMgMl} mg/mL / ${E.round(E.cas9MgToUm(c.concMgMl, c.mwKda), 1)} µM)`); });
+    store.reagents.sgrnas.forEach(g => { if (g.seq || g.targetGene || g.primerF || g.primerR) arch.push(`- **${g.name}**（${g.targetGene || '-'}，全长 ${g.synthLen || 100} nt）：5'→3' \`${g.seq || '-'}\` ｜ F：\`${g.primerF || '-'}\` ｜ R：\`${g.primerR || '-'}\` ｜ ${g.ampliconBp || '-'} bp`); });
+    store.reagents.donors.forEach(d => { if (d.seq || d.targetGene) arch.push(`- **${d.name}**（${d.type} · ${d.targetGene || '-'}${d.seqLen ? ` · ${d.seqLen} ${d.type === 'dsDNA' ? 'bp' : 'nt'}` : ''}）：5'→3' \`${d.seq || '-'}\``); });
     if (arch.length) md.push('## 试剂货号、序列与引物归档', ...arch, '');
     if (modules.appendix) md.push('## 附录：Neon 枪头回收与复用参考', '1. 9 µL DNase I Buffer + 1 µL DNase I 室温 15–20 min → Stop Solution 冲 1 次；', '2. ddH₂O ×3 → 70% 乙醇 ×3 → 空打柱塞 10–15 次 → 风干并静置 ≥ 12 h。\n');
     md.push('---\n*Created by Cambridge · Powered by Gemini 4*');

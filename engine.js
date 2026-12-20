@@ -75,6 +75,20 @@
 
   const round = (v, d = 2) => { if (!Number.isFinite(v)) return 0; const f = Math.pow(10, d); return Math.round(v * f) / f; };
   const cas9MgToUm = (mg, mw = 161.3) => (!mg || !mw) ? 0 : (Number(mg) * 1000) / Number(mw);
+  const cas9UmToMg = (um, mw = 161.3) => (!um || !mw) ? 0 : round((Number(um) * Number(mw)) / 1000, 3);
+  const cleanSeqLen = seq => String(seq || '').replace(/[^ACGTUacgtu]/g, '').length;
+  function calcSsDnaMwKda(seq, manualLen) {
+    const s = String(seq || '').toUpperCase().replace(/[^ACGTU]/g, '');
+    if (s.length > 0) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) { const ch = s[i]; w += ch === 'A' ? 313.2 : ch === 'T' ? 304.2 : ch === 'U' ? 290.2 : ch === 'C' ? 289.2 : 329.2; }
+      return Math.max(0, (w - 61.96) / 1000);
+    }
+    const n = Number(manualLen) || 0;
+    return n > 0 ? Math.max(0, (n * 308.9 - 61.96) / 1000) : 0;
+  }
+  const calcSgRnaMwKda = (synthLen = 100) => (Math.max(20, Number(synthLen) || 100) * 324.0) / 1000;
+  const oligoUmToNgUl = (um, mwKda) => (!um || !mwKda) ? 0 : round(Number(um) * Number(mwKda), 1);
   const getActiveOligoConc = it => (!it) ? 100 : (it.useStockMode === 'alt' && Number(it.altTarget_uM) > 0 ? Number(it.altTarget_uM) : 100);
   const calcReconstituteVol = (v100, tgt) => { const v = Number(v100) || 0, t = Number(tgt) || 100; return (v > 0 && t > 0) ? round((v * 100) / t, 2) : 0; };
   const calcDsReconstituteVol = (totalNg, concNgUl) => { const n = Number(totalNg) || 0, c = Number(concNgUl) || 0; return (n > 0 && c > 0) ? round(n / c, 2) : 0; };
@@ -91,8 +105,8 @@
   function createDefaultReagents() {
     return {
       cas9: [{ id: 'cas9_1', name: 'Cas9', company: 'IDT', catalogNo: '1081060', concMgMl: 10, mwKda: 161.3, glycerolPct: 50, remainingUl: '' }],
-      sgrnas: [{ id: 'sg_1', name: 'sgRNA-1', volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }],
-      donors: [{ id: 'dn_1', name: 'Donor-1', type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, remainingUl: '', targetGene: '', seq: '' }]
+      sgrnas: [{ id: 'sg_1', name: 'sgRNA-1', volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }],
+      donors: [{ id: 'dn_1', name: 'Donor-1', type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }]
     };
   }
 
@@ -111,10 +125,11 @@
     };
   }
 
-  function createDefaultProject(name = 'THP-1 RNP 电转方案', sharedCells, sharedReagents) {
+  function createDefaultProject(name = 'THP-1 RNP 电转方案', sharedCells, sharedReagents, operatorName = '') {
     const c0 = (sharedCells && sharedCells[0]) || OFFICIAL_CELL_PRESETS[0], r = sharedReagents || createDefaultReagents();
+    const today = new Date().toISOString().slice(0, 10);
     return {
-      id: uid('proj'), version: 42, projectName: name, activeStep: 1, viewMode: 'cards', benchMode: false,
+      id: uid('proj'), version: 42, projectName: name, operatorName: operatorName || '', createdAt: today, updatedAt: today, activeStep: 1, viewMode: 'cards', benchMode: false,
       config: {
         tipSize: 10, mixTubeType: '0.6 mL EP 管', tubeSplitMode: 'strict',
         cas9Final_uM: 1.55, sgFinal_uM: 1.83, donorFinal_uM: 3.0,
@@ -124,15 +139,19 @@
       samples: [makeSample({ id: 'smp_1', label: `${c0.name} #1`, editType: 'KO', cas9Id: r.cas9[0]?.id, sgrnaId: r.sgrnas[0]?.id, donorId: r.donors[0]?.id }, c0, 3)],
       runOrderIds: [], sublineConcs: {},
       plate: { format: 12, wellVol_uL: 1000, plateCount: 1, plateNames: ['板 1'], colorBy: 'combo', includeUntreated: true, syncWithOrder: true, fillDir: 'row', printFormulaMode: true, assignments: {}, customLayout: false },
-      protocol: { checks: {}, customNotes: {}, customTimeline: [], timelineCustom: false }, outcomes: {}, usageHistory: []
+      protocol: { checks: {}, customNotes: {}, customTimeline: [], timelineCustom: false }, outcomes: {}, lastDeductedAt: '', usageHistory: []
     };
   }
 
   function normalizeReagents(raw) {
     const def = createDefaultReagents(), r = { ...def, ...(raw || {}) };
     r.cas9 = (r.cas9 || def.cas9).map(c => ({ company: 'IDT', catalogNo: '', remainingUl: '', ...c }));
-    r.sgrnas = (r.sgrnas || def.sgrnas).map(g => ({ altTarget_uM: 44, useStockMode: '100', remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '', ...g }));
-    r.donors = (r.donors || def.donors).map(d => ({ type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, remainingUl: '', targetGene: '', seq: '', ...d }));
+    r.sgrnas = (r.sgrnas || def.sgrnas).map(g => ({ altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '', ...g }));
+    r.donors = (r.donors || def.donors).map(d => {
+      const m = { type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '', ...d };
+      if ((m.seqLen === '' || m.seqLen == null) && m.seq) { const ln = cleanSeqLen(m.seq); if (ln > 0) m.seqLen = ln; }
+      return m;
+    });
     return r;
   }
 
@@ -140,6 +159,10 @@
     const def = createDefaultProject(raw?.projectName || 'THP-1 RNP 电转方案', cells, reagents);
     const p = {
       ...def, ...(raw || {}),
+      operatorName: typeof raw?.operatorName === 'string' ? raw.operatorName : '',
+      createdAt: raw?.createdAt || '',
+      updatedAt: raw?.updatedAt || raw?.createdAt || '',
+      lastDeductedAt: raw?.lastDeductedAt || '',
       config: { ...def.config, ...(raw?.config || {}) },
       plate: { ...def.plate, ...(raw?.plate || {}) },
       protocol: { ...def.protocol, ...(raw?.protocol || {}) },
@@ -165,13 +188,14 @@
           const reagents = normalizeReagents(parsed.reagents);
           const projects = parsed.projects.map(p => normalizeProject(p, cells, reagents));
           const activeProjectId = projects.some(x => x.id === parsed.activeProjectId) ? parsed.activeProjectId : projects[0].id;
-          return { version: 42, theme: parsed.theme || 'light', operatorName: typeof parsed.operatorName === 'string' ? parsed.operatorName : '', activeProjectId, cells, reagents, projects };
+          const unitPrefs = { cas9: parsed.unitPrefs?.cas9 === 'uM' ? 'uM' : 'mg', oligo: parsed.unitPrefs?.oligo === 'ng' ? 'ng' : 'uM' };
+          return { version: 42, theme: parsed.theme || 'light', operatorName: typeof parsed.operatorName === 'string' ? parsed.operatorName : '', unitPrefs, activeProjectId, cells, reagents, projects };
         }
       }
     } catch (e) {}
     const cells = JSON.parse(JSON.stringify(OFFICIAL_CELL_PRESETS)), reagents = createDefaultReagents();
     const first = createDefaultProject('THP-1 RNP 电转方案', cells, reagents);
-    return { version: 42, theme: 'light', operatorName: '', activeProjectId: first.id, cells, reagents, projects: [first] };
+    return { version: 42, theme: 'light', operatorName: '', unitPrefs: { cas9: 'mg', oligo: 'uM' }, activeProjectId: first.id, cells, reagents, projects: [first] };
   }
 
   function saveStore(store) { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
@@ -398,7 +422,7 @@
 
   global.NeonEngine = {
     STORE_KEY, BUFFER_GUIDES, OFFICIAL_CELL_PRESETS, OFFICIAL_TROUBLESHOOTING, ADDITIVE_PRESETS, PLATE_FORMATS, CB_PALETTE, UNTREATED_STYLE, CONC_ANCHORS,
-    round, cas9MgToUm, getActiveOligoConc, calcReconstituteVol, calcDsReconstituteVol, buildLookupText, uid, findById,
+    round, cas9MgToUm, cas9UmToMg, cleanSeqLen, calcSsDnaMwKda, calcSgRnaMwKda, oligoUmToNgUl, getActiveOligoConc, calcReconstituteVol, calcDsReconstituteVol, buildLookupText, uid, findById,
     createDefaultReagents, makeSample, createDefaultProject, normalizeReagents, normalizeProject, loadStore, saveStore, getActiveProject, computePlan
   };
 })(window);

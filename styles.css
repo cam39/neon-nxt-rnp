@@ -546,3 +546,270 @@ body.print-key-only #printKeySummaryMount { display: block !important; backgroun
     border-top: 0.5pt solid #94a3b8; padding-top: 3px;
   }
 }
+
+/* ==================== v4.0: Apple Liquid Glass 液态玻璃 + 孔板拖拽放大 + 禁用态 + Protocol 附注 ==================== */
+:root {
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.86);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --glass-ring: rgba(15, 23, 42, 0.08);
+  --glass-shine: inset 0 1px 0.5px rgba(255, 255, 255, 0.88), inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+  --glass-shadow: 0 10px 30px rgba(22, 32, 58, 0.08), 0 2px 6px rgba(22, 32, 58, 0.04);
+}
+[data-theme="dark"] {
+  --glass-bg: rgba(30, 41, 59, 0.68);
+  --glass-bg-strong: rgba(24, 34, 52, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-ring: rgba(0, 0, 0, 0.35);
+  --glass-shine: inset 0 1px 0.5px rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  --glass-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+/* 按钮禁用态清晰反馈 */
+.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn:disabled:hover { background: var(--surface); border-color: var(--border-strong); transform: none; }
+
+/* 1. 顶部导航栏 & 步进器：液态玻璃 */
+.topbar {
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border-bottom: 1px solid var(--glass-ring);
+  box-shadow: var(--glass-shine), 0 4px 18px rgba(22, 32, 58, 0.04);
+}
+.stepper {
+  background: color-mix(in srgb, var(--surface) 58%, transparent);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shine), 0 2px 8px var(--glass-ring);
+}
+.step-tab { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s, color 0.18s, box-shadow 0.2s; }
+.step-tab:active { transform: scale(0.95); }
+.step-tab.active {
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.42), 0 4px 14px rgba(47, 84, 235, 0.34);
+}
+
+/* 2. 孔板外框 & 孔位悬停放大 + 拖拽互换（液态玻璃高光） */
+.plate-shell {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 80%, transparent), color-mix(in srgb, var(--surface-soft) 92%, transparent));
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shine), 0 4px 16px var(--glass-ring);
+}
+.well {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.72), 0 1px 3px rgba(15, 23, 42, 0.05);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.18s ease, opacity 0.18s ease;
+}
+.well[draggable="true"] { cursor: grab; }
+.well[draggable="true"]:active { cursor: grabbing; }
+@media (hover: hover) {
+  .well:hover {
+    transform: translateY(-2px) scale(1.06);
+    z-index: 6;
+    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.92), 0 10px 24px rgba(22, 32, 58, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.65);
+  }
+}
+.well.well-dragging { opacity: 0.36; transform: scale(0.95) !important; }
+.well.well-drag-over {
+  transform: scale(1.07) !important;
+  z-index: 8;
+  outline: 2.5px solid var(--primary);
+  outline-offset: 2px;
+  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.95), 0 12px 28px rgba(47, 84, 235, 0.28);
+}
+.well-touch-ghost {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  border-radius: 12px;
+  padding: 6px 10px;
+  min-width: 96px;
+  max-width: 150px;
+  text-align: center;
+  backdrop-filter: blur(18px) saturate(190%);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.92), 0 16px 36px rgba(15, 23, 42, 0.28);
+  transform: translate(-50%, -65%) scale(1.09);
+  transition: transform 0.12s ease;
+}
+
+/* 3. 悬浮控件：目录、悬浮球、回顶、Toast */
+.proto-toc, .toc-mobile-fab, .back-to-top {
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shine), var(--glass-shadow);
+}
+.toast {
+  background: rgba(22, 32, 58, 0.84);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 12px 30px rgba(0, 0, 0, 0.28);
+}
+
+/* 4. 弹窗面板与遮罩：液态玻璃 */
+.modal-backdrop {
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.modal-dialog {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shine), 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+
+/* 5. Hero 胶囊、操作者标签 & Step 2 参数条 */
+.hero .pill, .operator-chip {
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px) saturate(165%);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
+  box-shadow: var(--glass-shine), 0 1px 4px var(--glass-ring);
+}
+.param-bar {
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shine), var(--shadow);
+}
+
+/* Protocol 官方细节附注条（不侵入正文主步骤） */
+.proto-note {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-soft);
+  border-left: 3px solid var(--border-strong);
+  font-size: 11.5px;
+  color: var(--text-sub);
+  line-height: 1.55;
+}
+.proto-note strong { color: var(--text); }
+
+/* 意见反馈关闭前草稿确认条 */
+.draft-confirm-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 打印态彻底关闭毛玻璃与透明背景 */
+@media print {
+  .topbar, .stepper, .plate-shell, .well, .modal-dialog, .param-bar, .hero .pill, .operator-chip {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+  .proto-note {
+    background: #fff !important;
+    border-left: 2px solid #475569 !important;
+    color: #334155 !important;
+    font-size: 8pt !important;
+    padding: 4px 8px !important;
+  }
+}
+
+/* v4.0 精修：宽屏试剂库 Excel 表格 + 首列冻结 + 单位切换胶囊 + 智能余量单元格 + 桌面端列宽拖拽 */
+.modal-dialog.modal-wide { max-width: min(1160px, 96vw); }
+.modal-dialog.modal-compact { max-width: min(820px, 96vw); }
+.reag-toolbar {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.reag-toolbar-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.unit-seg {
+  display: inline-flex; align-items: center;
+  background: var(--surface-soft); border: 1px solid var(--border-strong);
+  border-radius: 999px; padding: 2px; gap: 2px; flex-shrink: 0;
+}
+.unit-seg button {
+  border: none; background: transparent; color: var(--text-sub);
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  cursor: pointer; transition: all 0.14s; white-space: nowrap;
+}
+.unit-seg button.active {
+  background: var(--primary); color: #fff;
+  box-shadow: 0 1px 4px rgba(47, 84, 235, 0.28);
+}
+.unit-seg-label { font-size: 11px; color: var(--text-sub); font-weight: 600; padding-left: 6px; padding-right: 2px; }
+
+.batch-excel .ex-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px; font-weight: 500; letter-spacing: 0.01em;
+}
+.batch-excel .ex-readonly {
+  padding: 0 7px; font-size: 12px; text-align: center;
+  font-variant-numeric: tabular-nums; color: var(--text-sub);
+  white-space: nowrap;
+}
+.batch-excel .ex-readonly strong { color: var(--text); }
+.batch-excel td.ex-calc-cell { background: color-mix(in srgb, var(--surface-soft) 72%, var(--surface)); }
+.batch-excel td.ex-bad { background: var(--danger-bg) !important; color: var(--danger) !important; font-weight: 800; }
+.batch-excel td.ex-bad .ex-readonly { color: var(--danger); font-weight: 800; }
+.batch-excel td.ex-ok .ex-readonly { color: var(--ok); font-weight: 700; }
+.batch-excel .ex-stock-cell { display: flex; align-items: center; height: 34px; }
+.batch-excel .ex-stock-cell .ex-in { flex: 1; min-width: 44px; }
+.batch-excel .ex-fill-btn {
+  border: none; border-left: 1px solid var(--border); background: transparent;
+  color: var(--primary); width: 22px; height: 34px; font-size: 11px; font-weight: 700;
+  cursor: pointer; flex-shrink: 0; padding: 0; display: inline-grid; place-items: center;
+}
+.batch-excel .ex-fill-btn:hover { background: var(--primary-soft); }
+.batch-excel .ex-pair { display: grid; grid-template-columns: 1fr 1fr; height: 34px; }
+.batch-excel .ex-pair input { border-right: 1px solid var(--border) !important; padding: 0 3px; }
+.batch-excel .ex-pair input:last-child { border-right: none !important; }
+.batch-excel .ex-hint { font-size: 11px; color: var(--text-sub); text-align: center; padding: 0 5px; white-space: nowrap; }
+
+/* 宽表冻结首列（手机/iPad 横滑时名称不丢） */
+.batch-excel th { position: relative; }
+.batch-excel.sticky-first th:first-child,
+.batch-excel.sticky-first td:first-child {
+  position: sticky; left: 0; z-index: 3;
+  box-shadow: 2px 0 6px rgba(15, 23, 42, 0.06);
+}
+.batch-excel.sticky-first th:first-child { z-index: 4; background: var(--surface-soft); }
+.batch-excel.sticky-first td:first-child { background: var(--surface); }
+.batch-excel.sticky-first tbody tr:nth-child(even) td:first-child { background: color-mix(in srgb, var(--surface-soft) 55%, var(--surface)); }
+.batch-excel.sticky-first tbody tr:hover td:first-child { background: var(--primary-soft); }
+
+/* 桌面端 Excel 表格列宽拖拽把手 */
+.col-resizer {
+  position: absolute; top: 0; right: -3px; width: 7px; height: 100%;
+  cursor: col-resize; user-select: none; z-index: 6;
+}
+.col-resizer::after {
+  content: ''; position: absolute; top: 4px; bottom: 4px; left: 3px; width: 2px;
+  border-radius: 2px; background: transparent; transition: background 0.14s;
+}
+.col-resizer:hover::after, .col-resizer.resizing::after { background: var(--primary); }
+body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none !important; }
+
+@media (max-width: 640px), (hover: none) {
+  .col-resizer { display: none !important; }
+}
+@media print {
+  .col-resizer { display: none !important; }
+}
+@media (max-width: 640px) {
+  .modal-dialog.modal-wide, .modal-dialog.modal-compact { max-width: 100%; }
+  .reag-toolbar-right { width: 100%; }
+  .reag-toolbar-right .search-input { flex: 1; min-width: 120px; }
+}
