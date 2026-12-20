@@ -165,7 +165,7 @@
     });
   }
   let _iosHapticLabel = null;
-  function haptic(kind = 'light') { try { if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return; const pats = { selection: 8, light: 12, medium: 22, success: [12, 36, 18], warn: [22, 42, 22] }; if (navigator.vibrate) { navigator.vibrate(pats[kind] || 12); return; } if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) { if (!_iosHapticLabel) { _iosHapticLabel = document.createElement('label'); _iosHapticLabel.setAttribute('aria-hidden', 'true'); _iosHapticLabel.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;'; const cb = document.createElement('input'); cb.type = 'checkbox'; cb.setAttribute('switch', ''); _iosHapticLabel.appendChild(cb); document.body.appendChild(_iosHapticLabel); } _iosHapticLabel.click(); } } catch (e) {} }
+  function haptic(kind = 'light') { try { if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return; const pats = { selection: 8, light: 12, medium: 22, success: [12, 36, 18], warn: [22, 42, 22] }; if (navigator.vibrate) { navigator.vibrate(pats[kind] || 12); return; } if (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) { if (!_iosHapticLabel) { const id = '__iosHapticSwitch'; const cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = id; cb.setAttribute('switch', ''); cb.setAttribute('aria-hidden', 'true'); cb.tabIndex = -1; cb.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0.001;margin:0;padding:0;border:0;pointer-events:none;z-index:-1;'; _iosHapticLabel = document.createElement('label'); _iosHapticLabel.htmlFor = id; _iosHapticLabel.setAttribute('aria-hidden', 'true'); _iosHapticLabel.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0.001;overflow:hidden;pointer-events:none;z-index:-1;'; document.body.appendChild(cb); document.body.appendChild(_iosHapticLabel); } _iosHapticLabel.click(); } } catch (e) {} }
   function touchProjectMeta() { if (!state) return; state.updatedAt = new Date().toISOString().slice(0, 10); if (!state.createdAt) state.createdAt = state.updatedAt; const op = (store.operatorName || '').trim(); if (op) state.operatorName = op; }
   function pushUndo() { undoStack.push(snapshotStore()); if (undoStack.length > 30) undoStack.shift(); redoStack = []; updateHistoryBtns(); }
   function doUndo() { if (!undoStack.length) return; haptic('light'); redoStack.push(snapshotStore()); restoreSnapshot(undoStack.pop()); showToast('已撤销上一步'); }
@@ -266,10 +266,20 @@
     if (sel) sel.innerHTML = store.projects.map(p => `<option value="${p.id}" ${p.id === state.id ? 'selected' : ''}>${esc(p.projectName)}</option>`).join('');
   }
 
+  function updateStepperIndicator() {
+    const nav = document.getElementById('stepperNav'), ind = document.getElementById('stepperIndicator');
+    if (!nav || !ind) return;
+    const active = nav.querySelector('.step-tab.active');
+    if (!active) return;
+    ind.style.width = `${active.offsetWidth}px`;
+    ind.style.transform = `translateX(${active.offsetLeft}px)`;
+    nav.classList.add('has-indicator');
+  }
   function renderAll() {
     repairReferences(); state = E.getActiveProject(store); plan = E.computePlan(store, state);
     syncPlateAssignments(plan, false); applyTheme(); renderProjectSelect(); updateHistoryBtns();
     document.querySelectorAll('.step-tab').forEach(b => b.classList.toggle('active', Number(b.dataset.step) === state.activeStep));
+    requestAnimationFrame(updateStepperIndicator);
     const ni = document.getElementById('projectNameInput'); if (ni && document.activeElement !== ni) ni.value = state.projectName;
     const oi = document.getElementById('operatorInput'); if (oi && document.activeElement !== oi) oi.value = store.operatorName || '';
     const m = plan.metrics, sumEl = document.getElementById('heroSummary');
@@ -1155,6 +1165,7 @@
     document.getElementById('tocMobileFab').onclick = () => document.getElementById('protoToc').classList.toggle('open-overlay');
     const btt = document.getElementById('btnBackToTop'); btt.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
     window.addEventListener('scroll', () => { btt.classList.toggle('hidden', window.scrollY < 320); updateActiveToc(); }, { passive: true });
+    window.addEventListener('resize', updateStepperIndicator, { passive: true });
     document.getElementById('jsonFileInput').onchange = e => {
       const f = e.target.files[0]; if (!f) return; e.target.value = '';
       const r = new FileReader(); r.onload = () => {
