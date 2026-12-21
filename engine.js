@@ -131,7 +131,7 @@
     return {
       id: uid('proj'), version: 42, projectName: name, operatorName: operatorName || '', createdAt: today, updatedAt: today, activeStep: 1, viewMode: 'cards', benchMode: false,
       config: {
-        tipSize: 10, mixTubeType: '0.6 mL EP 管', tubeSplitMode: 'strict',
+        tipSize: 10, mixTubeType: '0.6 mL EP 管', tubeSplitMode: 'strict', mergeRnpDonorMix: true,
         cas9Final_uM: 1.55, sgFinal_uM: 1.83, donorFinal_uM: 3.0,
         mixExtraRxn: 0.1, cellExtraRxn: 0.2, tubeBufferVol_mL: 2, tubeMaxUses: 12, minPerRxn: 1.5, trackInventory: false,
         additiveId: 'none', additiveName: 'M3814 (Nedisertib)', additiveStock_mM: 10, additiveFinal_uM: 2, additiveWashout_h: 24, antibioticTiming: 'delayed_4_6h'
@@ -170,6 +170,7 @@
       sublineConcs: { ...(raw?.sublineConcs || {}) },
       runOrderIds: Array.isArray(raw?.runOrderIds) ? raw.runOrderIds : []
     };
+    if (p.config.mergeRnpDonorMix === undefined) p.config.mergeRnpDonorMix = true;
     if (!Array.isArray(p.plate.plateNames)) p.plate.plateNames = ['板 1'];
     if (p.plate.printFormulaMode === undefined) p.plate.printFormulaMode = true;
     if (!Array.isArray(p.protocol.customTimeline)) p.protocol.customTimeline = [];
@@ -207,6 +208,7 @@
     const eBufferName = tipFactor === 10 ? 'E100 Buffer' : 'E10 Buffer';
     const baseCas9Final = Math.max(0.1, Number(cfg.cas9Final_uM) || 1.55), baseSgFinal = Math.max(0.1, Number(cfg.sgFinal_uM) || 1.83);
     const mixExtra = Math.max(0, Number(cfg.mixExtraRxn) || 0), cellExtra = Math.max(0, Number(cfg.cellExtraRxn) || 0);
+    const mergeRnpDonorMix = cfg.mergeRnpDonorMix !== false;
 
     const bufRank = { 'Buffer R': 0, 'GE Buffer': 1, 'Buffer T': 2 };
     const sgRank = new Map(reagents.sgrnas.map((g, i) => [g.id, i]));
@@ -281,7 +283,15 @@
     let maxGlycerolPct = 0, minBufferPct = 100;
     const rnpMixes = Array.from(rnpMap.values()).map(grp => {
       const cas9 = findById(reagents.cas9, grp.cas9Id), sg = findById(reagents.sgrnas, grp.sgrnaId);
-      const n = grp.rxns.length, effN = round(n + mixExtra, 2), scale = grp.rnpScale;
+      const n = grp.rxns.length, scale = grp.rnpScale;
+      const preBrMap = new Map();
+      grp.rxns.forEach(r => { const pk = `${r.editType}__${r.donorId}__${r.donorVolUl}`; if (!preBrMap.has(pk)) preBrMap.set(pk, { editType: r.editType, count: 0 }); preBrMap.get(pk).count += 1; });
+      let effN = round(n + mixExtra, 2);
+      if (mergeRnpDonorMix && preBrMap.size > 1) {
+        let subNeed = 0;
+        preBrMap.forEach(pb => { subNeed += (pb.editType === 'KI' && pb.count >= 2) ? (pb.count + mixExtra) : pb.count; });
+        effN = round(subNeed + mixExtra, 2);
+      }
       const cas9Stock_uM = cas9 ? cas9MgToUm(cas9.concMgMl, cas9.mwKda) : 62.0;
       const cas9Pmol = round(baseCas9Final * scale * rxnTotalUl, 2), sgPmol = round(baseSgFinal * scale * rxnTotalUl, 2);
       const cas9StockPerRxnUl = cas9Stock_uM > 0 ? round(cas9Pmol / cas9Stock_uM, 2) : round(0.3 * scale * tipFactor, 2);
@@ -347,17 +357,35 @@
       };
     });
 
+    let subMixTubeCount = 0, hasMergedRnpDonor = false;
     rnpMixes.forEach(mx => {
       const bMap = new Map();
       mx.rxns.forEach(r => {
         const bk = `${r.editType}__${r.donorId}__${r.donorVolUl}__${r.padVolUl}__${r.cellVolUl}`;
-        if (!bMap.has(bk)) bMap.set(bk, { editType: r.editType, donorName: r.donorName, donorType: r.donorType, donorFinal_uM: r.donorFinal_uM, dsTargetNg: r.dsTargetNg, donorVolUl: r.donorVolUl, padVolUl: r.padVolUl, cellVolUl: r.cellVolUl, rnpVolUl: r.rnpVolUl, labels: [] });
+        if (!bMap.has(bk)) bMap.set(bk, { editType: r.editType, donorId: r.donorId, donorName: r.donorName, donorType: r.donorType, donorFinal_uM: r.donorFinal_uM, dsTargetNg: r.dsTargetNg, donorVolUl: r.donorVolUl, padVolUl: r.padVolUl, cellVolUl: r.cellVolUl, rnpVolUl: r.rnpVolUl, labels: [] });
         bMap.get(bk).labels.push(r.label);
       });
       mx.branches = Array.from(bMap.values());
+      const singleBranch = mx.branches.length === 1;
+      mx.branches.forEach(br => {
+        br.rxnCount = br.labels.length;
+        if (mergeRnpDonorMix && br.editType === 'KI' && br.rxnCount >= 2) {
+          br.mergeMode = singleBranch ? 'inTube' : 'subMix';
+          br.effRxnCount = round(br.rxnCount + mixExtra, 2);
+          br.mixRnpUl = singleBranch ? mx.totalRnpMixUl : round(br.rnpVolUl * br.effRxnCount, 2);
+          br.mixDonorUl = round(br.donorVolUl * br.effRxnCount, 2);
+          br.mixTotalUl = round(br.mixRnpUl + br.mixDonorUl, 2);
+          br.perRxnPremixUl = round(br.rnpVolUl + br.donorVolUl, 2);
+          hasMergedRnpDonor = true;
+          if (br.mergeMode === 'subMix') subMixTubeCount += 1;
+        } else {
+          br.mergeMode = 'none';
+          br.effRxnCount = br.rxnCount;
+        }
+      });
     });
 
-    const stockDeductions = [], cas9UseMap = new Map(), sgStatusMap = new Map(), donorStatusMap = new Map(), donorAgg = new Map();
+    const stockDeductions = [], cas9UseMap = new Map(), sgStatusMap = new Map(), donorStatusMap = new Map(), donorMergedUse = new Map(), donorSingleAgg = new Map();
     cas9MasterMixes.forEach(p => cas9UseMap.set(p.cas9Id, round((cas9UseMap.get(p.cas9Id) || 0) + p.stockUl, 2)));
     cas9UseMap.forEach((useUl, id) => { const c = findById(reagents.cas9, id); if (c) stockDeductions.push({ category: 'cas9', id, name: c.name, useUl, remainingUl: c.remainingUl }); });
     sgNeed44Map.forEach((needUl, sgId) => {
@@ -366,8 +394,26 @@
       sgStatusMap.set(sgId, { activeConc, needDilute, needUl, stockTakeUl, waterAddUl: needDilute ? round(needUl - stockTakeUl, 2) : 0 });
       stockDeductions.push({ category: 'sgrnas', id: sgId, name: g.name, useUl: stockTakeUl, remainingUl: g.remainingUl });
     });
-    sortedRxns.forEach(r => { if (r.editType !== 'KI' || !r.donorId) return; const cur = donorAgg.get(r.donorId) || { rawUse: 0, count: 0 }; cur.rawUse = round(cur.rawUse + r.donorVolUl, 2); cur.count += 1; donorAgg.set(r.donorId, cur); });
-    donorAgg.forEach(({ rawUse, count }, id) => { const d = findById(reagents.donors, id), useUl = round(rawUse + (count > 0 ? (rawUse / count) * mixExtra : 0), 2); donorStatusMap.set(id, useUl); if (d) stockDeductions.push({ category: 'donors', id, name: d.name, useUl, remainingUl: d.remainingUl }); });
+    rnpMixes.forEach(mx => mx.branches.forEach(br => {
+      if (br.editType !== 'KI' || !br.donorId) return;
+      if (br.mergeMode !== 'none') {
+        donorMergedUse.set(br.donorId, round((donorMergedUse.get(br.donorId) || 0) + br.mixDonorUl, 2));
+      } else {
+        const cur = donorSingleAgg.get(br.donorId) || { rawUse: 0, count: 0 };
+        cur.rawUse = round(cur.rawUse + br.donorVolUl * br.rxnCount, 2); cur.count += br.rxnCount;
+        donorSingleAgg.set(br.donorId, cur);
+      }
+    }));
+    const allDonorIds = new Set([...donorMergedUse.keys(), ...donorSingleAgg.keys()]);
+    allDonorIds.forEach(id => {
+      const d = findById(reagents.donors, id);
+      const mergedU = donorMergedUse.get(id) || 0;
+      const sAgg = donorSingleAgg.get(id);
+      const singleU = sAgg ? round(sAgg.rawUse + (sAgg.count > 0 ? (sAgg.rawUse / sAgg.count) * mixExtra : 0), 2) : 0;
+      const useUl = round(mergedU + singleU, 2);
+      donorStatusMap.set(id, useUl);
+      if (d) stockDeductions.push({ category: 'donors', id, name: d.name, useUl, remainingUl: d.remainingUl });
+    });
 
     const fmtMeta = PLATE_FORMATS[project.plate.format] || PLATE_FORMATS[12];
     const plateCap = fmtMeta.rows * fmtMeta.cols;
@@ -405,13 +451,13 @@
       `Neon™ NxT 电转管 × ${tubes.length} 管（${eBufferName} 共 ${round(tubes.length * (Number(cfg.tubeBufferVol_mL) || 2), 1)} mL，${cfg.tubeBufferVol_mL} mL/管）`,
       `重悬缓冲液：${Array.from(bufTotalMap.entries()).map(([b, v]) => `${b} ≥ ${Math.ceil(v)} µL`).join('；')}`,
       `无菌无酶水 (Nuclease-free water)：用于干粉溶解、稀释及补液`,
-      `${cfg.mixTubeType || '0.6 mL EP 管'}：${totalRxns + rnpMixes.length + cas9MasterMixes.length} 个`,
+      `${cfg.mixTubeType || '0.6 mL EP 管'}：${totalRxns + rnpMixes.length + cas9MasterMixes.length + subMixTubeCount} 个${subMixTubeCount > 0 ? `（含 ${subMixTubeCount} 个 RNP+Donor 预混管）` : ''}`,
       `无钙镁 PBS（洗涤细胞去除血清 RNase）`,
       `${project.plate.format} 孔板 × ${plateCount} 块，预热${cfg.antibioticTiming === 'immediate_0h' ? '含双抗' : '无双抗'}培养基 ${prepMedium_mL} mL${additiveEnabled ? ` + ${cfg.additiveName} ${additiveAdd_uL} µL` : ''}`
     ];
 
     return {
-      tipFactor, rxnTotalUl, aspirateUl, eBufferName, mixExtra, cellExtra,
+      tipFactor, rxnTotalUl, aspirateUl, eBufferName, mixExtra, cellExtra, mergeRnpDonorMix, hasMergedRnpDonor, subMixTubeCount,
       reactions: sortedRxns, tubes, cas9MasterMixes, rnpMixes, cellGroups, uniqueCellMeta,
       cas9UseMap, sgStatusMap, donorStatusMap, usedBuffers: Array.from(bufTotalMap.keys()),
       culture: { totalWells, plateCap, minPlates, plateCount, wellVol_uL, totalMedium_mL, prepMedium_mL, additiveEnabled, additiveName: cfg.additiveName, additiveStock_mM: cfg.additiveStock_mM, additiveFinal_uM: cfg.additiveFinal_uM, additiveAdd_uL, additiveWashout_h: cfg.additiveWashout_h, psAdd_uL_perWell: round(wellVol_uL / 100, 1) },

@@ -86,8 +86,13 @@
     const { headers, rows } = getKeySummaryRows(project, plan);
     const out = [headers, ...rows, [], ['Cas9 总 Mix', 'Buffer', 'Cas9原液(uL)', 'Buffer(uL)']];
     plan.cas9MasterMixes.forEach(p => out.push([p.cas9Name, p.buffer, p.stockUl, p.bufUl]));
-    out.push([], ['RNP 组装', 'Buffer', '取Cas9悬液(uL)', '加sgRNA(uL)']);
-    plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl]));
+    const fmtBrText = br => br.mergeMode === 'inTube'
+      ? `[原管加Donor] ${br.labels.join('/')}：孵育完原管加${br.mixDonorUl}uL ${br.donorName}→每管分${br.perRxnPremixUl}uL+${br.cellVolUl}uL细胞`
+      : br.mergeMode === 'subMix'
+      ? `[RNP+Donor预混] ${br.labels.join('/')}：另取1管混${br.mixRnpUl}uL RNP+${br.mixDonorUl}uL ${br.donorName}→每管分${br.perRxnPremixUl}uL+${br.cellVolUl}uL细胞`
+      : `${br.labels.join('/')}：${br.rnpVolUl}uL RNP${br.editType === 'KI' ? `+${br.donorVolUl}uL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}uL补液` : '')}+${br.cellVolUl}uL细胞`;
+    out.push([], ['RNP 组装', 'Buffer', '取Cas9悬液(uL)', '加sgRNA(uL)', '孵育后分装与加样']);
+    plan.rnpMixes.forEach(m => out.push([m.sgrnaName, m.buffer, m.cas9SubMixUl, m.sgWorkMixUl, m.branches.map(fmtBrText).join('；')]));
     out.push([], ['细胞/亚株', 'Buffer', '计划/10uL', '总细胞(x10^6)', '吸取公式', '起始浓度(x10^6/mL)', '吸取离心', '重悬Buffer(uL)', '每管加细胞(uL)']);
     plan.cellGroups.forEach(cg => out.push([cg.cellName, cg.buffer, `${cg.cellsPer10uL}x10^4`, cg.totalCellsM, `${cg.totalCellsM}/C mL`, cg.initConcM, cg.harvestText, cg.totalBufUl, cg.perRxnCellUl]));
     const oc = project.outcomes || {};
@@ -110,8 +115,8 @@
     if (modules.tables) {
       md.push('## 二、Cas9 总 Mix 与 RNP 组装（室温 10–20 min）', '| Buffer | 加 Cas9 原液 | 加 Buffer |', '| :--- | :--- | :--- |');
       plan.cas9MasterMixes.forEach(p => md.push(`| ${p.buffer} | ${p.stockUl} µL | ${p.bufUl} µL |`));
-      md.push('', '| sgRNA | Buffer | 取 Cas9 悬液 | 加 sgRNA | 分装与每管加样 |', '| :--- | :--- | :--- | :--- | :--- |');
-      plan.rnpMixes.forEach(m => md.push(`| ${m.sgrnaName} | ${m.buffer} | ${m.cas9SubMixUl} µL | ${m.sgWorkMixUl} µL | ${m.branches.map(br => `${br.labels.join('/')}：${br.rnpVolUl}µL RNP${br.editType === 'KI' ? `+${br.donorVolUl}µL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}µL补液` : '')}+${br.cellVolUl}µL细胞`).join('；')} |`));
+      md.push('', '| sgRNA | Buffer | 取 Cas9 悬液 | 加 sgRNA | 孵育后分装与加样 |', '| :--- | :--- | :--- | :--- | :--- |');
+      plan.rnpMixes.forEach(m => md.push(`| ${m.sgrnaName} | ${m.buffer} | ${m.cas9SubMixUl} µL | ${m.sgWorkMixUl} µL | ${m.branches.map(br => br.mergeMode === 'inTube' ? `[原管加Donor] ${br.labels.join('/')}：孵育完原管加 ${br.mixDonorUl}µL ${br.donorName} → 每管分 ${br.perRxnPremixUl}µL+${br.cellVolUl}µL细胞` : br.mergeMode === 'subMix' ? `[RNP+Donor预混] ${br.labels.join('/')}：另取1管混 ${br.mixRnpUl}µL RNP+${br.mixDonorUl}µL ${br.donorName} → 每管分 ${br.perRxnPremixUl}µL+${br.cellVolUl}µL细胞` : `${br.labels.join('/')}：${br.rnpVolUl}µL RNP${br.editType === 'KI' ? `+${br.donorVolUl}µL ${br.donorName}` : (br.padVolUl > 0 ? `+${br.padVolUl}µL补液` : '')}+${br.cellVolUl}µL细胞`).join('；')} |`));
       md.push('');
     }
     if (modules.protocol) {

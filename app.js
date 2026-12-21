@@ -12,11 +12,18 @@
   const E = global.NeonEngine;
   const X = global.NeonExporters;
   const WEB3FORMS_KEY = 'db890e3d-02d3-45c9-9d05-9515f81b089a';
-  const APP_VERSION = 'v4.0';
+  const APP_VERSION = 'v4.1';
   const SEEN_VER_KEY = 'neon_nxt_seen_ver';
   const COL_WIDTHS_KEY = 'neon_nxt_col_widths_v4';
 
   const CHANGELOG = [
+    {
+      ver: 'v4.1', date: '2026-12-21',
+      items: [
+        '表 2B 新增「合并同 RNP+Donor Mix (≥2管)」勾选开关（默认开启，可随时切回逐管加样）：自动区分整管同配方「原管加 Donor」与多分支「RNP+Donor 预混」，并明确标注务必在 RNP 孵育 10–20 min 后再加 Donor',
+        '全链路实时联动：开启合并后自动向上补足 RNP、表 2A Cas9 总 Mix 与表 1 sgRNA/Donor 总耗量，试剂库余量校验与扣减、耗材 EP 管数（自动计入预混管）、界面 4 操作清单及 CSV / Markdown 导出同步更新'
+      ]
+    },
     {
       ver: 'v4.0', date: '2026-12-20',
       items: [
@@ -535,15 +542,30 @@
     return `<div class="table-caption"><span>表 1 · 干粉溶解与母液设置（均用无菌无酶水溶解/稀释）</span>${interactive ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${renderUnitSegHtml('cas9', 'Cas9')}${renderUnitSegHtml('oligo', 'Oligo')}<button class="btn btn-xs btn-secondary" id="t1AddSg">+ sgRNA</button><button class="btn btn-xs btn-secondary" id="t1AddDn">+ Donor</button></div>` : ''}</div><div class="table-wrap"><table><thead><tr><th style="min-width:142px;">试剂</th><th>类型</th><th>100 µM 水 / 干粉</th><th>自定义水体积</th><th>当前母液 / 用量</th><th>下一步衔接</th>${interactive ? '<th style="width:32px;"></th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
 
+  function renderBranchHtml(br, simplified) {
+    const dnMeta = !simplified && br.editType === 'KI' ? ` <span class="muted-num">(${br.donorType === 'ssODN' ? br.donorFinal_uM + 'µM' : br.dsTargetNg + 'ng'})</span>` : '';
+    if (br.mergeMode === 'inTube') {
+      return `<div class="mix-branch-row"><span class="mix-tag mix-tag-intube">原管加 Donor</span><strong>${br.labels.map(esc).join('、')}</strong>（${br.rxnCount}管）：孵育完在 RNP 原管加 <strong class="mix-dn-val">${br.mixDonorUl} µL ${esc(br.donorName)}</strong>${dnMeta} 混匀（共 ${br.mixTotalUl} µL）→ 每管分 <strong>${br.perRxnPremixUl} µL</strong> 混合液 + ${br.cellVolUl} µL 细胞</div>`;
+    }
+    if (br.mergeMode === 'subMix') {
+      return `<div class="mix-branch-row"><span class="mix-tag mix-tag-sub">RNP+Donor 预混</span><strong>${br.labels.map(esc).join('、')}</strong>（${br.rxnCount}管）：孵育完另取 1 管混 <strong>${br.mixRnpUl} µL RNP</strong> + <strong class="mix-dn-val">${br.mixDonorUl} µL ${esc(br.donorName)}</strong>${dnMeta}（共 ${br.mixTotalUl} µL）→ 每管分 <strong>${br.perRxnPremixUl} µL</strong> 混合液 + ${br.cellVolUl} µL 细胞</div>`;
+    }
+    return `<div class="mix-branch-row"><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong class="mix-dn-val">${br.donorVolUl} µL ${esc(br.donorName)}</strong>${dnMeta}` : (br.padVolUl > 0 ? ` + ${br.padVolUl} µL 补液` : '')} + ${br.cellVolUl} µL 细胞</div>`;
+  }
+
   function renderTable2Html(simplified = false) {
     const tube = esc(state.config.mixTubeType || '0.6 mL EP 管');
-    const wf = simplified ? '' : `<div class="workflow-box"><strong>标准两步法流程：</strong><ol><li><strong>Step A</strong>：按<strong>表 2A</strong> 按 Buffer 配好大管 36 µM Cas9 总 Mix。</li><li><strong>Step B</strong>：按<strong>表 2B</strong> 分装至各 sgRNA 管加 44 µM sgRNA，<strong>室温孵育 10–20 min</strong>（室温暂存 ≤ 1 h）。</li><li><strong>Step C</strong>：瞬离 3–5 s 分装至 ${tube}，KI 组加对应 Donor 混匀。</li><li><strong>Step D</strong>：加表 3 细胞至 ${plan.rxnTotalUl} µL，吸 ${plan.aspirateUl} µL 在 <strong>15 min 内</strong>电完（≤ 30 min）。</li></ol></div>`;
+    const stepCText = plan.hasMergedRnpDonor
+      ? `瞬离 3–5 s；按<strong>表 2B</strong> 将已孵育好的 RNP 与对应 Donor 预混（标「原管加 Donor」的直接加入 RNP 原管；标「RNP+Donor 预混」的另取 1 管混匀），再分装至各 ${tube}（单管组直接逐管加）。`
+      : `瞬离 3–5 s 分装至 ${tube}，KI 组加对应 Donor 混匀。`;
+    const wf = simplified ? '' : `<div class="workflow-box"><strong>标准两步法流程：</strong><ol><li><strong>Step A</strong>：按<strong>表 2A</strong> 按 Buffer 配好大管 36 µM Cas9 总 Mix。</li><li><strong>Step B</strong>：按<strong>表 2B</strong> 分装至各 sgRNA 管加 44 µM sgRNA，<strong>室温孵育 10–20 min</strong>（室温暂存 ≤ 1 h）。</li><li><strong>Step C</strong>：${stepCText}</li><li><strong>Step D</strong>：加表 3 细胞至 ${plan.rxnTotalUl} µL，吸 ${plan.aspirateUl} µL 在 <strong>15 min 内</strong>电完（≤ 30 min）。</li></ol></div>`;
     const t2a = simplified
       ? `<div class="table-caption">表 2A · Cas9 悬液总 Mix（36 µM，按 Buffer）</div><div class="table-wrap" style="margin-bottom:10px;"><table><thead><tr><th>Buffer</th><th>加 Cas9 原液</th><th>加 Buffer</th></tr></thead><tbody>${plan.cas9MasterMixes.map(p => `<tr><td><span class="pill ${p.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(p.buffer)}</span></td><td class="highlight-val num">${p.stockUl} µL</td><td class="highlight-val num">${p.bufUl} µL</td></tr>`).join('')}</tbody></table></div>`
       : `<div class="table-caption">表 2A · Cas9 悬液总 Mix（36 µM，按 Buffer 合并）</div><div class="table-wrap" style="margin-bottom:14px;"><table><thead><tr><th>Cas9</th><th>Buffer</th><th>涵盖 sgRNA</th><th>管数 (+余量)</th><th>加 Cas9 原液</th><th>加 Buffer</th><th>总体积</th></tr></thead><tbody>${plan.cas9MasterMixes.map(p => `<tr><td><strong>${esc(p.cas9Name)}</strong></td><td><span class="pill ${p.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(p.buffer)}</span></td><td class="ellipsis" title="${esc(p.sgListText)}">${esc(p.sgListText)}</td><td class="muted-num">${p.rxnCount} (+${E.round(p.effRxnCount - p.rxnCount, 2)})</td><td class="highlight-val num">${p.stockUl} µL</td><td class="highlight-val num">${p.bufUl} µL</td><td class="muted-num">${p.totalUl} µL</td></tr>`).join('')}</tbody></table></div>`;
+    const mergeToggle = simplified ? '' : `<label class="cap-toggle" title="RNP 孵育 10–20 min 完成后，将 ≥2 管同配方 KI 组的 RNP 与 Donor 提前混匀再分装，减少小体积移液误差"><input type="checkbox" id="chkMergeRnpDonor" ${state.config.mergeRnpDonorMix !== false ? 'checked' : ''} /> 合并同 RNP+Donor Mix (≥2管)</label>`;
     const t2b = simplified
-      ? `<div class="table-caption">表 2B · 各 sgRNA 组装与分装加样</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>取 Cas9 悬液</th><th>加 sgRNA</th><th>每管分装与加样 (→${plan.rxnTotalUl} µL)</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL</td><td>${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong>${br.donorVolUl} µL ${esc(br.donorName)}</strong>` : (br.padVolUl > 0 ? ` + ${br.padVolUl} µL 补液` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="table-caption">表 2B · 各 sgRNA 组装与 Donor 分装明细</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>管数 (+余量)</th><th>取 Cas9 悬液</th><th>加 sgRNA</th><th>RNP / 摩尔比</th><th>分装与 Donor / 细胞加样</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill pill-warn">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="muted-num">${m.rxnCount} (+${plan.mixExtra})</td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL <span class="muted-num">(${m.sgWorkConc}µM)</span></td><td class="muted-num">${m.totalRnpMixUl} µL · ${m.molarRatio}:1</td><td style="font-size:12px;">${m.branches.map(br => `<div><strong>${br.labels.map(esc).join('、')}</strong>：${br.rnpVolUl} µL RNP${br.editType === 'KI' ? ` + <strong style="color:var(--purple);">${br.donorVolUl} µL ${esc(br.donorName)}</strong> (${br.donorType === 'ssODN' ? br.donorFinal_uM + 'µM' : br.dsTargetNg + 'ng'})` : (br.padVolUl > 0 ? ` + 补 ${br.padVolUl} µL` : '')} + ${br.cellVolUl} µL 细胞</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
+      ? `<div class="table-caption"><span>表 2B · 各 sgRNA 组装与分装加样</span>${plan.hasMergedRnpDonor ? '<span class="muted-num" style="font-weight:400;">已开启同 RNP+Donor 预混（务必在 RNP 孵育 10–20 min 后加 Donor）</span>' : ''}</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>取 Cas9 悬液</th><th>加 sgRNA</th><th>孵育后分装与加样 (→${plan.rxnTotalUl} µL)</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL</td><td>${m.branches.map(br => renderBranchHtml(br, true)).join('')}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="table-caption"><span>表 2B · 各 sgRNA 组装与 Donor 分装明细</span>${mergeToggle}</div><div class="table-wrap"><table><thead><tr><th>sgRNA</th><th>Buffer</th><th>管数 (+余量)</th><th>取 Cas9 悬液</th><th>加 sgRNA</th><th>RNP / 摩尔比</th><th>孵育后分装与 Donor / 细胞加样</th></tr></thead><tbody>${plan.rnpMixes.map(m => `<tr><td><strong>${esc(m.sgrnaName)}</strong>${m.rnpScale !== 1 ? ` <span class="pill pill-warn">${m.rnpScale}×</span>` : ''}</td><td><span class="pill ${m.buffer === 'GE Buffer' ? 'pill-purple' : 'pill-blue'}">${esc(m.buffer)}</span></td><td class="muted-num">${m.rxnCount} (+${E.round(m.effRxnCount - m.rxnCount, 2)})</td><td class="highlight-val num">${m.cas9SubMixUl} µL</td><td class="highlight-val num">${m.sgWorkMixUl} µL <span class="muted-num">(${m.sgWorkConc}µM)</span></td><td class="muted-num">${m.totalRnpMixUl} µL · ${m.molarRatio}:1</td><td style="font-size:12px;">${m.branches.map(br => renderBranchHtml(br, false)).join('')}</td></tr>`).join('')}</tbody></table></div>`;
     return `${wf}${t2a}${t2b}`;
   }
 
@@ -572,6 +594,7 @@
     [['pCas9', 'cas9Final_uM', 0.1], ['pSg', 'sgFinal_uM', 0.1], ['pMixEx', 'mixExtraRxn', 0], ['pCellEx', 'cellExtraRxn', 0]].forEach(([id, k, min]) => { document.getElementById(id).onchange = e => { pushUndo(); cfg[k] = Math.max(min, Number(e.target.value) || 0); persist(true); }; });
     document.getElementById('pDn').onchange = e => { pushUndo(); const oldV = Number(cfg.donorFinal_uM), nv = Math.max(0.1, Number(e.target.value) || 3); cfg.donorFinal_uM = nv; state.samples.forEach(s => { if (Number(s.donorFinal_uM) === oldV) s.donorFinal_uM = nv; }); persist(true); };
     document.getElementById('chkPrintFormula').onchange = e => { state.plate.printFormulaMode = e.target.checked; E.saveStore(store); };
+    const mrgChk = document.getElementById('chkMergeRnpDonor'); if (mrgChk) mrgChk.onchange = e => { haptic('selection'); pushUndo(); cfg.mergeRnpDonorMix = e.target.checked; persist(true); };
     const ded = document.getElementById('btnDeductStock'); if (ded) ded.onclick = openDeductModal;
     root.querySelectorAll('[data-useg] button').forEach(b => { b.onclick = () => { const k = b.closest('[data-useg]').dataset.useg, v = b.dataset.uval; if (store.unitPrefs[k] === v) return; haptic('selection'); store.unitPrefs[k] = v; E.saveStore(store); renderAll(); if (k === 'oligo' && v === 'ng') showToast('sgRNA 默认按 100 nt 换算（可在试剂库修改全长）；ssODN 按序列换算'); }; });
     root.querySelectorAll('[data-t1-cas9um]').forEach(el => { el.onchange = () => { pushUndo(); const c = store.reagents.cas9[Number(el.dataset.t1Cas9um)]; if (c) c.concMgMl = E.cas9UmToMg(Math.max(0.1, Number(el.value) || 62), c.mwKda); persist(true); }; });
@@ -834,7 +857,7 @@
         ${renderTable1Html(false)}<div style="height:10px;"></div>${renderTable2Html(true)}
         ${checkRow('s1_a', '按 <strong>表 2A</strong> 在冰上配制 36 µM Cas9 总 Mix（按 Buffer 合并），轻柔混匀。')}
         ${checkRow('s1_b', `<button type="button" class="inline-timer" data-timer="rnp" data-label="RNP 孵育">▶ RNP 孵育 ${fmtClock(timers.rnp.remain)}</button>按 <strong>表 2B</strong> 分装至各 sgRNA 管加 44 µM sgRNA，<strong>室温孵育 10–20 min</strong>。<span class="np-pause">PAUSE</span>室温暂存 ≤ 1 h。`)}
-        ${checkRow('s1_c', `瞬离 3–5 s 分装至 ${esc(state.config.mixTubeType || '0.6 mL EP 管')}，KI 组加入对应 Donor 轻柔混匀。`)}
+        ${checkRow('s1_c', plan.hasMergedRnpDonor ? `RNP 孵育完成后瞬离 3–5 s；按<strong>表 2B</strong> 加入对应 Donor 轻柔混匀（标「原管加 Donor」的直接加入 RNP 原管；标「RNP+Donor 预混」的另取 1 管混匀），再分装至各 ${esc(state.config.mixTubeType || '0.6 mL EP 管')}（单管组直接逐管加）。` : `瞬离 3–5 s 分装至 ${esc(state.config.mixTubeType || '0.6 mL EP 管')}，KI 组加入对应 Donor 轻柔混匀。`)}
         <div class="proto-note"><strong>Buffer 保存要点（Thermo FAQ）：</strong>Buffer R / Buffer T / GE Buffer 推荐<strong>原装瓶 4°C 保存，不建议分装储存</strong>；反复 4°C↔室温回温易析出沉淀，应现用现无菌吸取当次所需量回温，原瓶立即放回 4°C。</div>
       </div>
       <div class="proto-section" id="sec-s2">
