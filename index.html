@@ -133,5 +133,14 @@
   <script defer src="engine.js?v=4.1"></script>
   <script defer src="exporters.js?v=4.1"></script>
   <script defer src="app.js?v=4.1"></script>
+  <script>
+    if (location.hostname === 'cam39.github.io') {
+      var cf = document.createElement('script');
+      cf.defer = true;
+      cf.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+      cf.setAttribute('data-cf-beacon', '{"token": "e78625c5b83541d8b25ab6abf74d70e1"}');
+      document.body.appendChild(cf);
+    }
+  </script>
 </body>
 </html>
