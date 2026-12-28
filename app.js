@@ -70,6 +70,7 @@
   let dragWellKey = null;
   let dragRxnId = null;
   let reagentTab = 'sgrnas';
+  let showUnusedReagents = false;
   let smpSearchTerm = '';
   let libSearchTerm = '';
   let cellSearchTerm = '';
@@ -515,31 +516,36 @@
   // ==================== STEP 2 ====================
   function renderTable1Html(interactive) {
     const rows = [], cas9Um = (store.unitPrefs?.cas9 || 'mg') === 'uM', oligoNg = (store.unitPrefs?.oligo || 'uM') === 'ng';
+    let unusedCount = 0;
     store.reagents.cas9.forEach((c, i) => {
-      const use = plan.cas9UseMap.get(c.id); if (!interactive && !use) return;
+      const use = plan.cas9UseMap.get(c.id);
+      if (!use) { unusedCount++; if (!interactive || !showUnusedReagents) return; }
       const umVal = E.round(E.cas9MgToUm(c.concMgMl, c.mwKda), 1);
       const concCell = cas9Um
         ? (interactive ? `<input type="number" step="0.5" class="table-input" data-t1-cas9um="${i}" value="${umVal}" /> µM` : `${umVal} µM`)
         : (interactive ? `<input type="number" step="0.1" class="table-input" data-t1="cas9" data-i="${i}" data-k="concMgMl" value="${c.concMgMl}" /> mg/mL` : `${c.concMgMl} mg/mL`);
       const altCell = cas9Um ? `≈ ${c.concMgMl} mg/mL` : `≈ ${umVal} µM`;
-      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="cas9" data-i="${i}" data-k="name" value="${esc(c.name)}" />` : `<strong>${esc(c.name)}</strong>`}</td><td>Cas9</td><td style="white-space:nowrap;">${concCell}</td><td class="muted-num">${altCell}</td><td><span class="pill">原液</span></td><td>${use ? `接表 2A（共 ${use} µL）` : '<span class="muted-num">未用</span>'}</td>${interactive ? '<td>-</td>' : ''}</tr>`);
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="cas9" data-i="${i}" data-k="name" value="${esc(c.name)}" />` : `<strong>${esc(c.name)}</strong>`}</td><td>Cas9</td><td style="white-space:nowrap;">${concCell}</td><td class="muted-num">${altCell}</td><td><span class="pill">原液</span></td><td>${use ? `接表 2A（共 ${use} µL）` : '<span class="muted-num">未用</span>'}</td></tr>`);
     });
     store.reagents.sgrnas.forEach((g, i) => {
-      const st = plan.sgStatusMap.get(g.id); if (!interactive && !st) return;
+      const st = plan.sgStatusMap.get(g.id);
+      if (!st) { unusedCount++; if (!interactive || !showUnusedReagents) return; }
       const altC = g.altTarget_uM || 44, altV = E.calcReconstituteVol(g.volFor100uM, altC), curC = E.getActiveOligoConc(g);
       const ng100 = oligoNg ? `<div class="muted-num" style="font-size:10.5px;">≈ ${E.oligoUmToNgUl(100, E.calcSgRnaMwKda(g.synthLen || 100))} ng/µL (${g.synthLen || 100}nt)</div>` : '';
       const ngAlt = oligoNg ? `<div class="muted-num" style="font-size:10.5px;">≈ ${E.oligoUmToNgUl(altC, E.calcSgRnaMwKda(g.synthLen || 100))} ng/µL</div>` : '';
-      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="sgrnas" data-i="${i}" data-k="name" value="${esc(g.name)}" />` : `<strong>${esc(g.name)}</strong>`}</td><td>sgRNA</td><td style="white-space:nowrap;">${interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="sgrnas" data-i="${i}" data-k="volFor100uM" value="${g.volFor100uM}" /> µL` : `加 ${g.volFor100uM} µL`}${ng100}</td><td style="white-space:nowrap;">${interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="sgrnas" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`}${ngAlt}</td><td>${interactive ? `<select class="table-select" data-t1="sgrnas" data-i="${i}" data-k="useStockMode"><option value="100" ${g.useStockMode !== 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, 100)}</option><option value="alt" ${g.useStockMode === 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, altC)}</option></select>` : `<span class="pill pill-blue">${fmtSgConcTag(g, curC)}</span>`}</td><td>${st ? (st.needDilute ? `稀至 44 µM：<strong>${st.stockTakeUl}+${st.waterAddUl} µL</strong>` : '<span class="text-ok">免稀释，接表 2B</span>') : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.sgrnas.length > 1 ? `<button class="row-del-btn" data-t1del="sgrnas" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`);
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="sgrnas" data-i="${i}" data-k="name" value="${esc(g.name)}" />` : `<strong>${esc(g.name)}</strong>`}</td><td>sgRNA</td><td style="white-space:nowrap;">${interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="sgrnas" data-i="${i}" data-k="volFor100uM" value="${g.volFor100uM}" /> µL` : `加 ${g.volFor100uM} µL`}${ng100}</td><td style="white-space:nowrap;">${interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="sgrnas" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`}${ngAlt}</td><td>${interactive ? `<select class="table-select" data-t1="sgrnas" data-i="${i}" data-k="useStockMode"><option value="100" ${g.useStockMode !== 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, 100)}</option><option value="alt" ${g.useStockMode === 'alt' ? 'selected' : ''}>${fmtSgConcTag(g, altC)}</option></select>` : `<span class="pill pill-blue">${fmtSgConcTag(g, curC)}</span>`}</td><td>${st ? (st.needDilute ? `稀至 44 µM：<strong>${st.stockTakeUl}+${st.waterAddUl} µL</strong>` : '<span class="text-ok">免稀释，接表 2B</span>') : '<span class="muted-num">未用</span>'}</td></tr>`);
     });
     store.reagents.donors.forEach((d, i) => {
-      const use = plan.donorStatusMap.get(d.id); if (!interactive && !use) return;
+      const use = plan.donorStatusMap.get(d.id);
+      if (!use) { unusedCount++; if (!interactive || !showUnusedReagents) return; }
       const isDs = d.type === 'dsDNA', altC = d.altTarget_uM || 72, altV = !isDs ? E.calcReconstituteVol(d.volFor100uM, altC) : E.calcDsReconstituteVol(d.dsTotalNg, d.stockNgUl), rx = plan.reactions.find(r => r.editType === 'KI' && r.donorId === d.id), curC = E.getActiveOligoConc(d);
       const dnMw = !isDs ? E.calcSsDnaMwKda(d.seq, d.seqLen) : 0;
       const ng100 = !isDs && oligoNg ? `<div class="muted-num" style="font-size:10.5px;">${dnMw ? `${E.oligoUmToNgUl(100, dnMw)} ng/µL` : '需在试剂库填序列/长度'}</div>` : '';
       const ngAlt = !isDs && oligoNg && dnMw ? `<div class="muted-num" style="font-size:10.5px;">${E.oligoUmToNgUl(altC, dnMw)} ng/µL</div>` : '';
-      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="donors" data-i="${i}" data-k="name" value="${esc(d.name)}" />` : `<strong>${esc(d.name)}</strong>`}</td><td>${esc(d.type)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="donors" data-i="${i}" data-k="volFor100uM" value="${d.volFor100uM}" /> µL` : `加 ${d.volFor100uM} µL`) + ng100 : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="dsTotalNg" value="${d.dsTotalNg || 1000}" /> ng` : `总 ${d.dsTotalNg || 1000} ng`)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="donors" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`) + ngAlt : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="stockNgUl" value="${d.stockNgUl || 1000}" /> ng/µL → <strong>${altV} µL</strong>` : `${d.stockNgUl || 1000} ng/µL → <strong>${altV} µL</strong>`)}</td><td>${!isDs ? (interactive ? `<select class="table-select" data-t1="donors" data-i="${i}" data-k="useStockMode"><option value="100" ${d.useStockMode !== 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, 100)}</option><option value="alt" ${d.useStockMode === 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, altC)}</option></select>` : `<span class="pill pill-purple">${fmtDnConcTag(d, curC)}</span>`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:58px;" data-t1="donors" data-i="${i}" data-k="dsTargetNg10" value="${d.dsTargetNg10 || 500}" /> ng/管` : `<span class="pill pill-purple">${d.dsTargetNg10 || 500} ng/管</span>`)}</td><td>${use ? (rx ? `接表 2B（${rx.donorVolUl} µL/管，共 ${use} µL）` : `接表 2B（共 ${use} µL）`) : '<span class="muted-num">未用</span>'}</td>${interactive ? `<td>${store.reagents.donors.length > 1 ? `<button class="row-del-btn" data-t1del="donors" data-i="${i}">×</button>` : ''}</td>` : ''}</tr>`);
+      rows.push(`<tr><td>${interactive ? `<input class="table-input table-input-text" style="width:136px;" data-t1="donors" data-i="${i}" data-k="name" value="${esc(d.name)}" />` : `<strong>${esc(d.name)}</strong>`}</td><td>${esc(d.type)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `加 <input type="number" step="0.1" class="table-input" style="width:52px;" data-t1="donors" data-i="${i}" data-k="volFor100uM" value="${d.volFor100uM}" /> µL` : `加 ${d.volFor100uM} µL`) + ng100 : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="dsTotalNg" value="${d.dsTotalNg || 1000}" /> ng` : `总 ${d.dsTotalNg || 1000} ng`)}</td><td style="white-space:nowrap;">${!isDs ? (interactive ? `<input type="number" class="table-input" style="width:46px;" data-t1="donors" data-i="${i}" data-k="altTarget_uM" value="${altC}" /> µM → <strong>${altV} µL</strong>` : `${altC} µM → <strong>${altV} µL</strong>`) + ngAlt : (interactive ? `<input type="number" step="50" class="table-input" style="width:62px;" data-t1="donors" data-i="${i}" data-k="stockNgUl" value="${d.stockNgUl || 1000}" /> ng/µL → <strong>${altV} µL</strong>` : `${d.stockNgUl || 1000} ng/µL → <strong>${altV} µL</strong>`)}</td><td>${!isDs ? (interactive ? `<select class="table-select" data-t1="donors" data-i="${i}" data-k="useStockMode"><option value="100" ${d.useStockMode !== 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, 100)}</option><option value="alt" ${d.useStockMode === 'alt' ? 'selected' : ''}>${fmtDnConcTag(d, altC)}</option></select>` : `<span class="pill pill-purple">${fmtDnConcTag(d, curC)}</span>`) : (interactive ? `<input type="number" step="50" class="table-input" style="width:58px;" data-t1="donors" data-i="${i}" data-k="dsTargetNg10" value="${d.dsTargetNg10 || 500}" /> ng/管` : `<span class="pill pill-purple">${d.dsTargetNg10 || 500} ng/管</span>`)}</td><td>${use ? (rx ? `接表 2B（${rx.donorVolUl} µL/管，共 ${use} µL）` : `接表 2B（共 ${use} µL）`) : '<span class="muted-num">未用</span>'}</td></tr>`);
     });
-    return `<div class="table-caption"><span>表 1 · 干粉溶解与母液设置（均用无菌无酶水溶解/稀释）</span>${interactive ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${renderUnitSegHtml('cas9', 'Cas9')}${renderUnitSegHtml('oligo', 'Oligo')}<button class="btn btn-xs btn-secondary" id="t1AddSg">+ sgRNA</button><button class="btn btn-xs btn-secondary" id="t1AddDn">+ Donor</button></div>` : ''}</div><div class="table-wrap"><table><thead><tr><th style="min-width:142px;">试剂</th><th>类型</th><th>100 µM 水 / 干粉</th><th>自定义水体积</th><th>当前母液 / 用量</th><th>下一步衔接</th>${interactive ? '<th style="width:32px;"></th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    const unusedToggle = interactive && unusedCount > 0 ? `<label class="cap-toggle" title="展开共享试剂库中当前方案未用到的试剂；删除试剂请前往右上角「试剂库」"><input type="checkbox" id="chkShowUnusedT1" ${showUnusedReagents ? 'checked' : ''} /> 显示库中未用 (${unusedCount})</label>` : '';
+    return `<div class="table-caption"><span>表 1 · 干粉溶解与母液设置（均用无菌无酶水溶解/稀释）</span>${interactive ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${unusedToggle}${renderUnitSegHtml('cas9', 'Cas9')}${renderUnitSegHtml('oligo', 'Oligo')}<button class="btn btn-xs btn-secondary" id="t1AddSg">+ sgRNA</button><button class="btn btn-xs btn-secondary" id="t1AddDn">+ Donor</button></div>` : ''}</div><div class="table-wrap"><table><thead><tr><th style="min-width:142px;">试剂</th><th>类型</th><th>100 µM 水 / 干粉</th><th>自定义水体积</th><th>当前母液 / 用量</th><th>下一步衔接</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
 
   function renderBranchHtml(br, simplified) {
@@ -598,10 +604,10 @@
     const ded = document.getElementById('btnDeductStock'); if (ded) ded.onclick = openDeductModal;
     root.querySelectorAll('[data-useg] button').forEach(b => { b.onclick = () => { const k = b.closest('[data-useg]').dataset.useg, v = b.dataset.uval; if (store.unitPrefs[k] === v) return; haptic('selection'); store.unitPrefs[k] = v; E.saveStore(store); renderAll(); if (k === 'oligo' && v === 'ng') showToast('sgRNA 默认按 100 nt 换算（可在试剂库修改全长）；ssODN 按序列换算'); }; });
     root.querySelectorAll('[data-t1-cas9um]').forEach(el => { el.onchange = () => { pushUndo(); const c = store.reagents.cas9[Number(el.dataset.t1Cas9um)]; if (c) c.concMgMl = E.cas9UmToMg(Math.max(0.1, Number(el.value) || 62), c.mwKda); persist(true); }; });
+    const unusedChk = document.getElementById('chkShowUnusedT1'); if (unusedChk) unusedChk.onchange = e => { haptic('selection'); showUnusedReagents = e.target.checked; renderStep2(root); };
     root.querySelectorAll('[data-t1]').forEach(el => { el.onchange = () => { pushUndo(); const it = store.reagents[el.dataset.t1][Number(el.dataset.i)]; if (it) it[el.dataset.k] = el.type === 'number' ? Number(el.value) : el.value; persist(true); }; });
-    root.querySelectorAll('[data-t1del]').forEach(b => { b.onclick = () => { pushUndo(); store.reagents[b.dataset.t1del].splice(Number(b.dataset.i), 1); repairReferences(); persist(true); showToast('已删除试剂', true); }; });
-    document.getElementById('t1AddSg').onclick = () => { pushUndo(); store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }); persist(true); };
-    document.getElementById('t1AddDn').onclick = () => { pushUndo(); store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${store.reagents.donors.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }); persist(true); };
+    document.getElementById('t1AddSg').onclick = () => { haptic('light'); pushUndo(); showUnusedReagents = true; store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }); persist(true); showToast('已新增 sgRNA（已展开未用试剂）'); };
+    document.getElementById('t1AddDn').onclick = () => { haptic('light'); pushUndo(); showUnusedReagents = true; store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${store.reagents.donors.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }); persist(true); showToast('已新增 Donor（已展开未用试剂）'); };
     root.querySelectorAll('[data-sub-conc]').forEach(el => { el.onchange = () => { if (!state.sublineConcs) state.sublineConcs = {}; state.sublineConcs[el.dataset.subConc] = Math.max(0.05, Number(el.value) || 1.0); persist(true); }; });
     root.querySelectorAll('[data-t3-plan]').forEach(el => { el.onchange = () => { const cg = plan.cellGroups.find(x => x.key === el.dataset.t3Plan); if (!cg) return; pushUndo(); const v = Math.max(1, Number(el.value) || 20); cg.sampleIds.forEach(sid => { const s = state.samples.find(x => x.id === sid); if (s) s.cellsPer10uL = v; }); persist(true); }; });
     const syncGc = () => { genCalc.concM = Number(document.getElementById('gcConc').value) || 1; genCalc.targetWan = Number(document.getElementById('gcTarget').value) || 20; genCalc.totalVolUl = Number(document.getElementById('gcVol').value) || 1000; document.getElementById('gcResult').innerHTML = renderGenCalcResultHtml(); };
@@ -1066,8 +1072,11 @@
       : tab === 'sgrnas'
       ? `<th style="width:120px;">名称</th><th style="width:88px;">靶基因</th><th style="width:124px;" title="加多少 µL 无酶水可将干粉溶解至 100 µM 母液">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:92px;" title="按合成全长 (nt) 换算的 100 µM 对应 ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:190px;" title="5'→3' 靶向 Spacer 序列（通常 20 nt）">5'→3' 靶向序列</th><th style="width:70px;" title="实际化学合成的 sgRNA 全长 (nt)，默认 100 nt，不影响 20 nt 靶向序列">全长(nt)</th><th style="width:155px;" title="测序验证正向引物 (5'→3')">F引物 (5'→3')</th><th style="width:155px;" title="测序验证反向引物 (5'→3')">R引物 (5'→3')</th><th style="width:68px;" title="PCR 扩增产物预期大小 (bp)">产物(bp)</th>${stockHead}<th style="width:32px;"></th>`
       : `<th style="width:136px;">名称</th><th style="width:78px;">类型</th><th style="width:88px;">靶基因</th><th style="width:126px;" title="ssODN 填 100µM 加水量 (µL)；dsDNA 填 总干粉(ng) / 母液(ng/µL)">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:96px;" title="ssODN 按 5\'→3\' 序列精确分子量换算的 100µM ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:280px;" title="5'→3' Donor 序列（粘贴后自动统计长度并用于精确换算）">5'→3' 序列</th><th style="width:76px;" title="单链 ssODN 为 nt，双链 dsDNA 为 bp；填序列自动计算，也可手改">长度(nt/bp)</th>${stockHead}<th style="width:32px;"></th>`;
+    const findReagentRefs = (category, rid) => store.projects.filter(p => (p.samples || []).some(s => category === 'cas9' ? s.cas9Id === rid : category === 'sgrnas' ? s.sgrnaId === rid : (s.editType === 'KI' && s.donorId === rid)));
     const rows = filtered.map(({ it, i }) => {
-      const delTd = `<td><div class="ex-act">${list.length > 1 ? `<button class="row-del-btn" data-rdel="${i}" title="删除">×</button>` : ''}</div></td>`;
+      const refProjs = findReagentRefs(tab, it.id);
+      const delTip = refProjs.length ? `正被 ${refProjs.length} 个方案使用，点击查看引用` : '从共享试剂库删除';
+      const delTd = `<td><div class="ex-act">${list.length > 1 ? `<button class="row-del-btn" data-rdel="${i}" title="${delTip}">×</button>` : ''}</div></td>`;
       if (tab === 'cas9') {
         const umV = E.round(E.cas9MgToUm(it.concMgMl, it.mwKda), 1);
         const cCell = cas9Um
@@ -1120,7 +1129,27 @@
         if (['type', 'remainingUl', 'volFor100uM', 'synthLen', 'seq', 'seqLen', 'mwKda', 'concMgMl', 'stockNgUl'].includes(el.dataset.k)) openReagentModal(tab);
       };
     });
-    mb.querySelectorAll('[data-rdel]').forEach(b => { b.onclick = () => { haptic('warn'); pushUndo(); list.splice(Number(b.dataset.rdel), 1); repairReferences(); persist(true); openReagentModal(tab); }; });
+    mb.querySelectorAll('[data-rdel]').forEach(b => {
+      b.onclick = () => {
+        const idx = Number(b.dataset.rdel), target = list[idx];
+        if (!target || list.length <= 1) return;
+        const refs = findReagentRefs(tab, target.id);
+        if (!refs.length) {
+          haptic('warn'); pushUndo(); list.splice(idx, 1); repairReferences(); persist(true); openReagentModal(tab); showToast(`已从试剂库删除 ${target.name}`, true);
+          return;
+        }
+        haptic('warn');
+        const refItems = refs.map(p => `<li><strong>${esc(p.projectName)}</strong>${p.id === state.id ? ' <span class="pill pill-blue">当前方案</span>' : ''}</li>`).join('');
+        openModal(`试剂正在被使用：${target.name}`,
+          `<div class="alert alert-warn" style="margin-bottom:10px;"><div><strong>跨方案防误删保护：</strong>「${esc(target.name)}」正被以下 ${refs.length} 个实验方案使用。若强行删除，这些方案中的对应样本会被自动替换为其他试剂。</div></div><ul style="margin:6px 0 0 18px;font-size:13px;line-height:1.7;">${refItems}</ul>`,
+          `<button class="btn btn-danger-ghost" id="btnForceDelReag">仍要强制删除</button><button class="btn btn-primary" id="btnBackReag">返回试剂库</button>`,
+          'reagent-guard', 'compact');
+        document.getElementById('btnBackReag').onclick = () => openReagentModal(tab);
+        document.getElementById('btnForceDelReag').onclick = () => {
+          haptic('warn'); pushUndo(); list.splice(idx, 1); repairReferences(); persist(true); openReagentModal(tab); showToast(`已强制删除 ${target.name}（可撤销）`, true);
+        };
+      };
+    });
   }// ==================== EXPORT, FEEDBACK, CHANGELOG & INIT ====================
   function openExportModal() {
     openModal('导出 / 打印中心',
