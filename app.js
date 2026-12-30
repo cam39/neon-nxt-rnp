@@ -12,11 +12,38 @@
   const E = global.NeonEngine;
   const X = global.NeonExporters;
   const WEB3FORMS_KEY = 'db890e3d-02d3-45c9-9d05-9515f81b089a';
-  const APP_VERSION = 'v4.1';
+  const APP_VERSION = 'v4.4';
   const SEEN_VER_KEY = 'neon_nxt_seen_ver';
   const COL_WIDTHS_KEY = 'neon_nxt_col_widths_v4';
 
   const CHANGELOG = [
+    {
+      ver: 'v4.4', date: '2026-12-30',
+      items: [
+        '存储架构升级（localStorage + IndexedDB 混合存储）：ICE 4-Tab 详情图谱数据自动转存至 IndexedDB（无 5 MB 上限），彻底解决多项目存档溢出问题，旧版数据启动时自动无感迁移',
+        '「数据导入与本地备份」新增本地混合存储占用可视化条与「清理当前方案 ICE 图谱」按钮，随时按方案释放空间',
+        '「导出 / 打印中心」升级：支持在 Chrome / Edge 中选择并记住本地归档文件夹（所有导出文件直接写入该目录），新增「导出 ICE 交互报告 (.html)」、「一键导出整套实验归档 (.zip)」以及「JSON 含已存档 ICE 详情」开关',
+        'PCR 测序验证引物清单自动同步至完整配方 CSV 与 Markdown 导出文件',
+        '修复 ICE 详情弹窗 KPI 卡片标签与数值横向挤压问题，并为 Donor Alignment 新增打印友好的居中对齐窗口'
+      ]
+    },
+    {
+      ver: 'v4.3', date: '2026-12-30',
+      items: [
+        '新增 EditCo ICE 完整结果包（ICE_Results_*.zip）本地导入与永久存档：在步骤 5 一键导入官方 Download Analysis Data 压缩包，自动回填汇总指标并按样本完整存档（支持本地 JSON 备份，不受官网 6 个月过期限制）',
+        '1:1 复刻并增强 EditCo View Details 四标签详情弹窗：支持 Contributions（野生型 + / HDR 高亮与剪切位点虚线）、Donor Alignment（全长交互迷你地图拖动导航）、Indel Distribution（Indel 分布柱图 + Discordance 失配度双图，含对齐/推断窗口与剪切线）及 Traces（编辑/对照双峰图比对与 Guide/PAM 标注），顶部支持下拉与 Prev/Next 快速切样本',
+        '新增离线交互式 HTML 报告导出（.html）：单文件零依赖可直接双击打开或发送分享，内置顶部目录与点击锚点直达各样本详情、Okabe-Ito 汇总柱状图、每样本四标签交互视图，并支持一键「展开全部视图」与浏览器打印/另存为完整 PDF'
+      ]
+    },
+    {
+      ver: 'v4.2', date: '2026-12-30',
+      items: [
+        '新增「5. 结果与分析」工作流：支持批量拖入 Sanger .ab1 峰图、自动按扩增段分组与按序匹配样本、WT/编辑峰图比对及一键导出 EditCo ICE 批量配置 ZIP（含自动裁切 Donor 5\'/3\' 非同源端）',
+        '共享试剂库（sgRNA）新增「扩增段（如 A/B）」、「F引物名」与「R引物名」，同扩增段自动联动同步引物信息；步骤 4 操作单新增「PCR 测序验证引物清单」，步骤 5 引物提示条、跨段提醒及「送测管号助手」全局同步',
+        '优化 ICE / TIDE 粘贴回填与汇总展示：切换扩增段自动清空粘贴框、仅向已勾选样本回填防误写、新增跨段合并汇总表与自定义显示列，并与步骤 4 实验结果回填表双向同步',
+        '编辑效率柱状图升级为 Okabe-Ito 色盲友好三色方案（Indel 深蓝 / KO-Score 琥珀橙 / KI 蓝绿），亮暗主题下均清晰区分'
+      ]
+    },
     {
       ver: 'v4.1', date: '2026-12-21',
       items: [
@@ -81,7 +108,8 @@
   const expandedLibRows = new Set();
   let exportModules = {
     summary: true, supplies: true, tables: true, protocol: true,
-    order: true, plate: true, timeline: true, appendix: false, refs: false
+    order: true, plate: true, timeline: true, appendix: false, refs: false,
+    includeIceDetails: true
   };
   const timers = {
     rnp:  { total: 900, remain: 900, running: false, handle: null },
@@ -170,6 +198,107 @@
         document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
       };
       th.appendChild(rz);
+    });
+  }
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  function extractCellText(td) {
+    if (!td) return '';
+    const pulse = td.querySelector('.ex-pulse');
+    if (pulse) return Array.from(pulse.querySelectorAll('input')).map(i => i.value.trim()).join('/');
+    const pair = td.querySelector('.ex-pair');
+    if (pair) return Array.from(pair.querySelectorAll('input')).map(i => i.value.trim()).join(' / ');
+    const ord = td.querySelector('.order-cell .num');
+    if (ord) return ord.textContent.trim();
+    const liveInputs = Array.from(td.querySelectorAll('input'));
+    const liveSelects = Array.from(td.querySelectorAll('select'));
+    const clone = td.cloneNode(true);
+    clone.querySelectorAll('button, .col-resizer, .drag-handle').forEach(el => el.remove());
+    Array.from(clone.querySelectorAll('input')).forEach((inp, idx) => {
+      const live = liveInputs[idx];
+      const val = live ? (live.type === 'checkbox' ? (live.checked ? '✓' : '') : live.value) : inp.value;
+      inp.replaceWith(document.createTextNode(val));
+    });
+    Array.from(clone.querySelectorAll('select')).forEach((sel, idx) => {
+      const live = liveSelects[idx];
+      const txt = live && live.selectedOptions && live.selectedOptions[0] ? live.selectedOptions[0].textContent.trim() : sel.value;
+      sel.replaceWith(document.createTextNode(txt));
+    });
+    return clone.textContent.replace(/\s+/g, ' ').trim();
+  }
+  async function copyTableAsTsv(tableEl, title = '表格') {
+    if (!tableEl) return;
+    const ths = Array.from(tableEl.querySelectorAll('thead th'));
+    const keepIdx = [], headers = [];
+    ths.forEach((th, idx) => {
+      const clone = th.cloneNode(true);
+      clone.querySelectorAll('.col-resizer, button').forEach(el => el.remove());
+      const txt = clone.textContent.replace(/\s+/g, ' ').trim();
+      if (!txt || txt === '操作' || txt === '核对') return;
+      keepIdx.push(idx);
+      headers.push(txt);
+    });
+    const cleanCell = s => String(s || '').replace(/\t+/g, ' ').replace(/\r?\n+/g, ' ').trim();
+    const lines = [headers.map(cleanCell).join('\t')];
+    Array.from(tableEl.querySelectorAll('tbody tr')).forEach(tr => {
+      const tds = Array.from(tr.children);
+      if (!tds.length || (tds.length === 1 && tds[0].hasAttribute('colspan'))) return;
+      lines.push(keepIdx.map(i => cleanCell(extractCellText(tds[i]))).join('\t'));
+    });
+    const ok = await copyTextToClipboard(lines.join('\n'));
+    if (ok) { haptic('success'); showToast(`已复制「${title}」，可直接粘贴到 Excel / Notion`); }
+    else { haptic('warn'); showToast('复制失败，请手动选中复制'); }
+  }
+  function attachCaptionCopyButtons(container) {
+    if (!container) return;
+    container.querySelectorAll('.table-caption').forEach(cap => {
+      if (cap.querySelector('.table-copy-btn')) return;
+      const wrap = cap.nextElementSibling;
+      const tbl = wrap && wrap.classList.contains('table-wrap') ? wrap.querySelector('table') : null;
+      if (!tbl) return;
+      const firstSpan = cap.querySelector(':scope > span');
+      const rawTitle = (firstSpan ? firstSpan.textContent : cap.textContent).trim();
+      const shortTitle = rawTitle.split('（')[0].trim() || '表格';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-xs btn-ghost no-print table-copy-btn';
+      btn.title = '复制整表内容，可直接粘贴到 Excel / Notion';
+      btn.textContent = '📋 复制表格';
+      btn.onclick = () => copyTableAsTsv(tbl, shortTitle);
+      const rightBox = Array.from(cap.children).find(el => el.tagName === 'DIV');
+      if (rightBox) {
+        rightBox.appendChild(btn);
+      } else {
+        const extraNodes = Array.from(cap.children).filter(el => el !== firstSpan);
+        if (!firstSpan) {
+          const sp = document.createElement('span');
+          sp.textContent = rawTitle;
+          cap.textContent = '';
+          cap.appendChild(sp);
+        }
+        const box = document.createElement('div');
+        box.style.cssText = 'display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap;';
+        extraNodes.forEach(n => box.appendChild(n));
+        box.appendChild(btn);
+        cap.appendChild(box);
+      }
     });
   }
   let _iosHapticLabel = null;
@@ -294,7 +423,13 @@
     if (sumEl) sumEl.innerHTML = `<span class="pill pill-blue">${m.totalRxns} 管（KO ${m.koCount} / KI ${m.kiCount}）</span><span class="pill">NxT ${state.config.tipSize} µL × ${m.tipCount} 根</span><span class="pill">电转管 × ${m.tubeCount} 管（${plan.eBufferName} ${m.totalEBuffer_mL} mL）</span><span class="pill pill-purple">${esc(plan.usedBuffers.join(' + '))}</span><span class="pill">${state.plate.format} 孔板 × ${m.plateCount} 块</span>${plan.culture.additiveEnabled ? `<span class="pill pill-warn">${esc(plan.culture.additiveName)} ${plan.culture.additiveFinal_uM} µM</span>` : ''}`;
     renderWarnings();
     const root = document.getElementById('stepContent');
-    if (root) { if (state.activeStep === 1) renderStep1(root); else if (state.activeStep === 2) renderStep2(root); else if (state.activeStep === 3) renderStep3(root); else renderStep4(root); }
+    if (root) {
+      if (state.activeStep === 1) renderStep1(root);
+      else if (state.activeStep === 2) renderStep2(root);
+      else if (state.activeStep === 3) renderStep3(root);
+      else if (state.activeStep === 4) renderStep4(root);
+      else if (global.NeonAnalysis) global.NeonAnalysis.renderStep5(root, { store, state, plan, E, esc, haptic, pushUndo, persist, showToast, copyTableAsTsv, initExcelColResize, openModal, closeModal, openReagentModal });
+    }
     renderStepFooter(); renderProtoToc();
   }
 
@@ -307,11 +442,11 @@
 
   function renderStepFooter() {
     const f = document.getElementById('stepFooter'); if (!f) return;
-    f.innerHTML = `${state.activeStep > 1 ? '<button class="btn" id="btnPrevStep">← 上一步</button>' : '<span></span>'}${state.activeStep < 4 ? '<button class="btn btn-primary" id="btnNextStep">下一步 →</button>' : '<button class="btn btn-primary" id="btnFootExp">导出 / 打印中心</button>'}`;
+    f.innerHTML = `${state.activeStep > 1 ? '<button class="btn" id="btnPrevStep">← 上一步</button>' : '<span></span>'}${state.activeStep < 5 ? '<button class="btn btn-primary" id="btnNextStep">下一步 →</button>' : '<button class="btn btn-primary" id="btnFootExp">导出 / 打印中心</button>'}`;
     const p = document.getElementById('btnPrevStep'), n = document.getElementById('btnNextStep'), e = document.getElementById('btnFootExp');
     if (p) p.onclick = () => goStep(state.activeStep - 1); if (n) n.onclick = () => goStep(state.activeStep + 1); if (e) e.onclick = openExportModal;
   }
-  function goStep(s) { haptic('selection'); state.activeStep = Math.min(4, Math.max(1, s)); persist(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  function goStep(s) { haptic('selection'); state.activeStep = Math.min(5, Math.max(1, s)); persist(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }
 
   const TOC_ITEMS = [{ id: 'sec-summary', label: '总览与物资' }, { id: 'sec-s1', label: '阶段 1 · RNP' }, { id: 'sec-s2', label: '阶段 2 · 细胞' }, { id: 'sec-s3', label: '阶段 3 · 电转' }, { id: 'sec-s4', label: '阶段 4 · 孔板' }, { id: 'sec-s5', label: '阶段 5 · 培养' }, { id: 'sec-extra', label: '排错与附录' }];
   function renderProtoToc() {
@@ -396,7 +531,7 @@
   }
 
   function renderBatchTableHtml(list) {
-    return `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><button class="btn btn-xs" id="btnFillDownCell">↓ 第一行细胞/参数向下填充</button><button class="btn btn-xs btn-ghost" id="btnBatchColHelp">ⓘ 列说明（手机点击表头也可看）</button></div>
+    return `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><button class="btn btn-xs" id="btnFillDownCell">↓ 第一行细胞/参数向下填充</button><button class="btn btn-xs" id="btnCopyBatchTable" title="复制整表内容，可直接粘贴到 Excel / Notion">📋 复制表格</button><button class="btn btn-xs btn-ghost" id="btnBatchColHelp">ⓘ 列说明（手机点击表头也可看）</button></div>
       <div class="table-wrap"><table class="batch-excel">
         <thead><tr>
           <th style="min-width:118px;" title="样本显示名称；未手动改名时，切换细胞系或亚株会自动按 #1 起编号">样本名</th>
@@ -448,6 +583,7 @@
     document.getElementById('btnOpenOptimizer').onclick = openOptimizerModal;
     document.getElementById('btnAddSample').onclick = () => { haptic('light'); pushUndo(); const b = state.samples[state.samples.length - 1] || {}, c = E.findById(store.cells, b.cellId || 'thp1'); state.samples.push(E.makeSample({ ...b, id: E.uid('smp'), label: nextCellSampleLabel(c.id, b.subline || ''), customLabel: false, replicates: 1, bufferManual: false }, c, cfg.donorFinal_uM)); persist(true); };
     const fillBtn = document.getElementById('btnFillDownCell'); if (fillBtn) fillBtn.onclick = () => { haptic('light'); pushUndo(); const f = state.samples[0]; state.samples.forEach(s => { s.cellId = f.cellId; s.cas9Id = f.cas9Id; s.voltage = f.voltage; s.width = f.width; s.pulses = f.pulses; s.cellsPer10uL = f.cellsPer10uL; }); persist(true); showToast('已向下填充细胞系与参数', true); };
+    const copyBatchBtn = document.getElementById('btnCopyBatchTable'); if (copyBatchBtn) copyBatchBtn.onclick = () => copyTableAsTsv(root.querySelector('.batch-excel'), '样本与电转矩阵');
     const colHelpBtn = document.getElementById('btnBatchColHelp');
     if (colHelpBtn) colHelpBtn.onclick = () => { haptic('selection'); const items = Array.from(root.querySelectorAll('.batch-excel th[title]')).map(th => `<tr><td style="white-space:nowrap;"><strong>${esc(th.textContent.trim())}</strong></td><td>${esc(th.getAttribute('title'))}</td></tr>`).join(''); openModal('批量表格列说明速查', `<div class="table-wrap"><table><thead><tr><th>表头</th><th>完整含义</th></tr></thead><tbody>${items}</tbody></table></div>`, `<button class="btn btn-primary" onclick="NeonApp.closeModal()">知道了</button>`); };
     root.querySelectorAll('.batch-excel th[title]').forEach(th => { th.onclick = () => { if (th.closest('table')?._justResized) return; haptic('selection'); showToast(`【${th.textContent.trim()}】${th.getAttribute('title')}`); }; });
@@ -606,12 +742,13 @@
     root.querySelectorAll('[data-t1-cas9um]').forEach(el => { el.onchange = () => { pushUndo(); const c = store.reagents.cas9[Number(el.dataset.t1Cas9um)]; if (c) c.concMgMl = E.cas9UmToMg(Math.max(0.1, Number(el.value) || 62), c.mwKda); persist(true); }; });
     const unusedChk = document.getElementById('chkShowUnusedT1'); if (unusedChk) unusedChk.onchange = e => { haptic('selection'); showUnusedReagents = e.target.checked; renderStep2(root); };
     root.querySelectorAll('[data-t1]').forEach(el => { el.onchange = () => { pushUndo(); const it = store.reagents[el.dataset.t1][Number(el.dataset.i)]; if (it) it[el.dataset.k] = el.type === 'number' ? Number(el.value) : el.value; persist(true); }; });
-    document.getElementById('t1AddSg').onclick = () => { haptic('light'); pushUndo(); showUnusedReagents = true; store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }); persist(true); showToast('已新增 sgRNA（已展开未用试剂）'); };
+    document.getElementById('t1AddSg').onclick = () => { haptic('light'); pushUndo(); showUnusedReagents = true; store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${store.reagents.sgrnas.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', ampliconTag: '', primerFName: '', primerF: '', primerRName: '', primerR: '', ampliconBp: '' }); persist(true); showToast('已新增 sgRNA（已展开未用试剂）'); };
     document.getElementById('t1AddDn').onclick = () => { haptic('light'); pushUndo(); showUnusedReagents = true; store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${store.reagents.donors.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }); persist(true); showToast('已新增 Donor（已展开未用试剂）'); };
     root.querySelectorAll('[data-sub-conc]').forEach(el => { el.onchange = () => { if (!state.sublineConcs) state.sublineConcs = {}; state.sublineConcs[el.dataset.subConc] = Math.max(0.05, Number(el.value) || 1.0); persist(true); }; });
     root.querySelectorAll('[data-t3-plan]').forEach(el => { el.onchange = () => { const cg = plan.cellGroups.find(x => x.key === el.dataset.t3Plan); if (!cg) return; pushUndo(); const v = Math.max(1, Number(el.value) || 20); cg.sampleIds.forEach(sid => { const s = state.samples.find(x => x.id === sid); if (s) s.cellsPer10uL = v; }); persist(true); }; });
     const syncGc = () => { genCalc.concM = Number(document.getElementById('gcConc').value) || 1; genCalc.targetWan = Number(document.getElementById('gcTarget').value) || 20; genCalc.totalVolUl = Number(document.getElementById('gcVol').value) || 1000; document.getElementById('gcResult').innerHTML = renderGenCalcResultHtml(); };
     ['gcConc', 'gcTarget', 'gcVol'].forEach(id => { const el = document.getElementById(id); if (el) el.oninput = el.onchange = syncGc; });
+    attachCaptionCopyButtons(root);
   }
 // ==================== STEP 3 ====================
   function renderPlateHtml(interactive = true) {
@@ -677,12 +814,13 @@
       <div class="card-header">
         <div><h2 class="card-title">表 4 · 推荐上样顺序与电转管分组</h2><div class="card-sub">拖拽 ⋮⋮ 或点击 ↑/↓ 调整顺序；共 ${plan.metrics.tubeCount} 管电转管（${plan.eBufferName} ${state.config.tubeBufferVol_mL} mL/管）</div></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-xs" id="btnCopyT4" title="复制表 4 内容，可直接粘贴到 Excel / Notion">📋 复制表格</button>
           <button class="btn btn-xs btn-secondary" id="btnSublineLayout">按亚株分板/分行排板</button>
           <button class="btn btn-xs" id="btnResetOrder">按防污染重排</button>
         </div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th style="width:82px;">顺序</th><th>孔位</th><th>样本</th><th>细胞/亚株</th><th>策略</th><th>Buffer</th><th>sgRNA / Donor</th><th>电转参数</th><th>电转管</th></tr></thead><tbody>
-        ${plan.reactions.map((r, i) => `<tr draggable="true" data-rxn-id="${r.rxnId}">
+      <div class="table-wrap"><table id="t4Table"><thead><tr><th style="width:82px;">顺序</th><th>孔位</th><th>样本</th><th>细胞/亚株</th><th>策略</th><th>Buffer</th><th>sgRNA / Donor</th><th>电转参数</th><th>电转管</th></tr></thead><tbody>
+        ${plan.reactions.map((r, i) => `<tr data-rxn-id="${r.rxnId}">
           <td><div class="order-cell"><span class="drag-handle" title="拖拽排序">⋮⋮</span><span class="num">#${r.runOrder}</span><button class="order-move-btn" data-mv="-1" data-i="${i}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="order-move-btn" data-mv="1" data-i="${i}" ${i === plan.reactions.length - 1 ? 'disabled' : ''}>↓</button></div></td>
           <td><span class="pill">${esc(r.wellKey)}</span></td>
           <td><strong>${esc(r.label)}</strong></td>
@@ -782,13 +920,19 @@
       if (pl.syncWithOrder !== false) pl.customLayout = false;
       persist(true);
     };
+    const copyT4Btn = document.getElementById('btnCopyT4'); if (copyT4Btn) copyT4Btn.onclick = () => copyTableAsTsv(root.querySelector('#t4Table'), '表 4 · 电转上样顺序');
     root.querySelectorAll('[data-mv]').forEach(b => { b.onclick = () => reorder(Number(b.dataset.i), Number(b.dataset.i) + Number(b.dataset.mv)); });
     root.querySelectorAll('tr[data-rxn-id]').forEach(tr => {
-      tr.ondragstart = () => { dragRxnId = tr.dataset.rxnId; tr.classList.add('dragging'); };
-      tr.ondragend = () => { tr.classList.remove('dragging'); root.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over')); };
-      tr.ondragover = e => { e.preventDefault(); tr.classList.add('drag-over'); };
+      const handle = tr.querySelector('.drag-handle');
+      if (handle) {
+        handle.onmousedown = () => { tr.draggable = true; };
+        handle.onmouseup = () => { tr.draggable = false; };
+      }
+      tr.ondragstart = e => { if (!tr.draggable) { e.preventDefault(); return; } dragRxnId = tr.dataset.rxnId; tr.classList.add('dragging'); };
+      tr.ondragend = () => { tr.draggable = false; dragRxnId = null; tr.classList.remove('dragging'); root.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over')); };
+      tr.ondragover = e => { if (!dragRxnId) return; e.preventDefault(); tr.classList.add('drag-over'); };
       tr.ondragleave = () => tr.classList.remove('drag-over');
-      tr.ondrop = e => { e.preventDefault(); const ids = plan.reactions.map(r => r.rxnId); reorder(ids.indexOf(dragRxnId), ids.indexOf(tr.dataset.rxnId)); };
+      tr.ondrop = e => { if (!dragRxnId) return; e.preventDefault(); const ids = plan.reactions.map(r => r.rxnId); reorder(ids.indexOf(dragRxnId), ids.indexOf(tr.dataset.rxnId)); };
     });
   }// ==================== STEP 4 ====================
   function getDefaultTimeline() {
@@ -842,9 +986,16 @@
     return `<label class="check-item${done ? ' done' : ''}"><input type="checkbox" data-chk="${id}" ${done ? 'checked' : ''} /><span class="check-text">${html}</span></label>`;
   }
 
-  function renderStep4(root) {
+  function renderStep4(root, keepOutcomesDrawerOpen = false) {
     const cu = plan.culture, op = (store.operatorName || '').trim(), tl = getActiveTimeline(), isCustomTl = !!state.protocol.timelineCustom;
-    const t4Simple = `<div class="table-caption">表 4 · 电转上样顺序与参数（电转管 × ${plan.metrics.tubeCount} 管，${plan.eBufferName} ${state.config.tubeBufferVol_mL} mL/管）</div><div class="table-wrap"><table><thead><tr><th>顺序</th><th>孔位</th><th>样本</th><th>细胞/亚株</th><th>Buffer</th><th>电转参数</th><th>管号</th><th>核对</th></tr></thead><tbody>${plan.reactions.map(r => `<tr><td class="num">#${r.runOrder}</td><td><strong>${esc(r.wellKey)}</strong></td><td>${esc(r.label)}</td><td>${esc(r.cellDisplay)}</td><td>${esc(r.buffer)}</td><td class="num">${esc(r.paramsText)}</td><td>管#${r.tubeIndex}</td><td style="width:36px;text-align:center;">☐</td></tr>`).join('')}</tbody></table></div>`;
+    const NA = global.NeonAnalysis;
+    const outCols = NA && typeof NA.loadOutcomeCols === 'function'
+      ? NA.loadOutcomeCols()
+      : { sgrna: true, donor: true, status: false, viab: false, koScore: true, r2: true, note: true };
+    const colVisBtnHtml = NA && typeof NA.renderColVisHtml === 'function' ? NA.renderColVisHtml(outCols, { isSummary: false }) : '';
+    const ampGroups = typeof E.getProjectAmpliconSummary === 'function' ? E.getProjectAmpliconSummary(store, plan) : [];
+    const s4PrimersDrawerHtml = `<details class="drawer print-hidden" id="s4PrimersDrawer"><summary>PCR 测序验证引物清单（与试剂库 &amp; 分析页全局同步${ampGroups.length ? ` · ${ampGroups.length} 组` : ''}）</summary><div class="drawer-body"><div style="margin-bottom:6px;display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;"><button type="button" class="btn btn-xs" id="btnEditS4Primers">✎ 去试剂库编辑</button>${ampGroups.length ? '<button type="button" class="btn btn-xs" id="btnCopyS4Primers" title="复制引物清单，可直接粘贴到 Excel / Notion">📋 复制表格</button>' : ''}</div>${ampGroups.length ? `<div class="table-wrap"><table id="s4PrimersTable"><thead><tr><th>扩增段</th><th>覆盖 sgRNA</th><th>F 引物名</th><th>F 引物 (5'→3')</th><th>R 引物名</th><th>R 引物 (5'→3')</th><th>产物 (bp)</th></tr></thead><tbody>${ampGroups.map(g => `<tr><td>${g.tag ? `<span class="pill pill-blue">${esc(g.tag)} 段</span>` : '<span class="muted-num">未分段</span>'}</td><td><strong>${esc(g.sgrnaNames.join(' / '))}</strong></td><td>${esc(g.primerFName || '-')}</td><td style="font-family:var(--mono);font-size:11.5px;">${esc(g.primerF || '-')}</td><td>${esc(g.primerRName || '-')}</td><td style="font-family:var(--mono);font-size:11.5px;">${esc(g.primerR || '-')}</td><td class="num">${esc(g.ampliconBp || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted-num" style="margin:4px 0;">尚未在共享试剂库中为当前方案的 sgRNA 填写扩增段或测序验证引物，点击右上角「去试剂库编辑」补充后将自动同步到此处与步骤 5。</p>'}</div></details>`;
+    const t4Simple = `<div class="table-caption">表 4 · 电转上样顺序与参数（电转管 × ${plan.metrics.tubeCount} 管，${plan.eBufferName} ${state.config.tubeBufferVol_mL} mL/管）</div><div class="table-wrap"><table><thead><tr><th>顺序</th><th>孔位</th><th>样本</th><th>细胞/亚株</th><th>Buffer</th><th>sgRNA / Donor</th><th>电转参数</th><th>管号</th><th>核对</th></tr></thead><tbody>${plan.reactions.map(r => `<tr><td class="num">#${r.runOrder}</td><td><strong>${esc(r.wellKey)}</strong></td><td>${esc(r.label)}</td><td>${esc(r.cellDisplay)}</td><td>${esc(r.buffer)}</td><td style="font-size:12px;">${esc(r.sgrnaName)}${r.editType === 'KI' ? ` + ${esc(r.donorName)}` : ''}</td><td class="num">${esc(r.paramsText)}</td><td>管#${r.tubeIndex}</td><td style="width:36px;text-align:center;">☐</td></tr>`).join('')}</tbody></table></div>`;
     root.innerHTML = `<div class="proto-doc${state.benchMode ? ' bench-mode' : ''}">
       <div class="proto-section" id="sec-summary">
         <div class="proto-section-head">
@@ -898,7 +1049,8 @@
       </div>
       <div class="proto-section" id="sec-extra">
         <details class="drawer print-hidden"><summary>常见异常排查（Thermo 官方 MAN0026677）</summary><div class="drawer-body"><div class="table-wrap"><table><thead><tr><th>异常现象</th><th>可能原因</th><th>建议处理</th></tr></thead><tbody>${E.OFFICIAL_TROUBLESHOOTING.map(t => `<tr><td><strong>${esc(t.issue)}</strong></td><td>${esc(t.cause)}</td><td>${esc(t.action)}</td></tr>`).join('')}</tbody></table></div></div></details>
-        <details class="drawer print-hidden"><summary>实验结果回填记录（孔位 / 电转状态 / 活率 / 编辑效率 / 备注 · 同步导出）</summary><div class="drawer-body"><div class="table-wrap"><table class="batch-excel sticky-first"><thead><tr><th style="width:62px;">孔位</th><th style="width:140px;">样本</th><th style="width:86px;">电转状态</th><th style="width:78px;">活率 (%)</th><th style="width:92px;">KO/Indel (%)</th><th style="width:78px;">KI (%)</th><th style="min-width:180px;">备注（测序法/异常等）</th></tr></thead><tbody>${plan.reactions.map(r => { const o = state.outcomes[r.rxnId] || {}, st = o.status || '正常'; return `<tr><td class="ex-calc-cell"><div class="ex-readonly"><strong>${esc(r.wellKey)}</strong></div></td><td style="padding:0 8px !important;white-space:nowrap;"><strong>${esc(r.label)}</strong></td><td><select class="ex-sel" data-out="${r.rxnId}" data-k="status"><option value="正常" ${st === '正常' ? 'selected' : ''}>正常</option><option value="气泡" ${st === '气泡' ? 'selected' : ''}>气泡</option><option value="电弧" ${st === '电弧' ? 'selected' : ''}>电弧</option></select></td><td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="viab" value="${esc(o.viab || '')}" placeholder="-" /></td><td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ko" value="${esc(o.ko || '')}" placeholder="-" /></td><td>${r.editType === 'KI' ? `<input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ki" value="${esc(o.ki || '')}" placeholder="-" />` : '<span class="ex-dash">-</span>'}</td><td><input class="ex-in" data-out="${r.rxnId}" data-k="note" value="${esc(o.note || '')}" placeholder="如 ICE / NGS..." /></td></tr>`; }).join('')}</tbody></table></div></div></details>
+        ${s4PrimersDrawerHtml}
+        <details class="drawer print-hidden" id="s4OutcomesDrawer"${keepOutcomesDrawerOpen ? ' open' : ''}><summary>实验结果回填记录（孔位 / 策略 / sgRNA / Donor / 编辑效率 / R² / 备注 · 与分析页同步）</summary><div class="drawer-body"><div style="margin-bottom:6px;display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;align-items:center;">${colVisBtnHtml}<button type="button" class="btn btn-xs" id="btnCopyOutcomes" title="复制实验结果回填表，可直接粘贴到 Excel / Notion">📋 复制表格</button></div><div class="table-wrap"><table class="batch-excel sticky-first"><thead><tr><th style="width:58px;">孔位</th><th style="width:130px;">样本</th><th style="width:52px;">策略</th>${outCols.sgrna ? '<th style="width:96px;">sgRNA</th>' : ''}${outCols.donor ? '<th style="width:116px;">Donor</th>' : ''}${outCols.status ? '<th style="width:82px;">电转状态</th>' : ''}${outCols.viab ? '<th style="width:74px;">活率 (%)</th>' : ''}<th style="width:82px;">Indel (%)</th>${outCols.koScore ? '<th style="width:94px;">KO-Score (%)</th>' : ''}<th style="width:88px;">KI / HDR (%)</th>${outCols.r2 ? '<th style="width:66px;" title="ICE / TIDE 模型拟合度 R²；低于 0.8 自动标红">R²</th>' : ''}${outCols.note ? '<th style="min-width:150px;">备注</th>' : ''}</tr></thead><tbody>${plan.reactions.map(r => { const o = state.outcomes[r.rxnId] || {}, st = o.status || '正常'; const r2Num = o.r2 !== '' && o.r2 != null && Number.isFinite(Number(o.r2)) ? Number(o.r2) : null; const r2Cls = r2Num !== null && r2Num < 0.8 ? 'ex-bad' : (r2Num !== null ? 'ex-ok' : ''); return `<tr><td class="ex-calc-cell"><div class="ex-readonly"><strong>${esc(r.wellKey)}</strong></div></td><td style="padding:0 8px !important;white-space:nowrap;"><strong>${esc(r.label)}</strong></td><td class="ex-calc-cell"><div class="ex-readonly"><span class="pill ${r.editType === 'KI' ? 'pill-purple' : 'pill-blue'}">${r.editType}</span></div></td>${outCols.sgrna ? `<td class="ex-calc-cell"><div class="ex-readonly" title="${esc(r.sgrnaName)}"><strong>${esc(r.sgrnaName)}</strong></div></td>` : ''}${outCols.donor ? `<td class="ex-calc-cell"><div class="ex-readonly" title="${esc(r.editType === 'KI' ? r.donorName : '-')}">${r.editType === 'KI' ? `<strong>${esc(r.donorName)}</strong>` : '<span class="ex-dash">-</span>'}</div></td>` : ''}${outCols.status ? `<td><select class="ex-sel" data-out="${r.rxnId}" data-k="status"><option value="正常" ${st === '正常' ? 'selected' : ''}>正常</option><option value="气泡" ${st === '气泡' ? 'selected' : ''}>气泡</option><option value="电弧" ${st === '电弧' ? 'selected' : ''}>电弧</option></select></td>` : ''}${outCols.viab ? `<td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="viab" value="${esc(o.viab || '')}" placeholder="-" /></td>` : ''}<td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ko" value="${esc(o.ko || '')}" placeholder="-" /></td>${outCols.koScore ? `<td><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="koScore" value="${esc(o.koScore || '')}" placeholder="-" /></td>` : ''}<td>${r.editType === 'KI' ? `<input class="ex-in ex-num" data-out="${r.rxnId}" data-k="ki" value="${esc(o.ki || '')}" placeholder="-" />` : '<span class="ex-dash">-</span>'}</td>${outCols.r2 ? `<td class="${r2Cls}"><input class="ex-in ex-num" data-out="${r.rxnId}" data-k="r2" value="${esc(o.r2 || '')}" placeholder="-" /></td>` : ''}${outCols.note ? `<td><input class="ex-in" data-out="${r.rxnId}" data-k="note" value="${esc(o.note || '')}" placeholder="测序方法 / 异常备注..." /></td>` : ''}</tr>`; }).join('')}</tbody></table></div></div></details>
         <details class="drawer print-hidden"><summary>附录：Neon 枪头清洗、回收与复用完整流程（默认不打印）</summary><div class="drawer-body" style="font-size:12.5px;line-height:1.7;"><p style="margin:4px 0 6px;color:var(--warn);"><strong>重要提示：</strong>原文献明确指出 <em>“When working with siRNA or CRISPR, always use a new tip!”</em>（不建议跨细胞系或跨核酸载荷复用；Thermo 官方建议单根枪头最多用 2 次，以下流程仅供常规/非关键质粒实验参考，严禁高压灭菌）。</p><strong>1. 降解残留 DNA（DNase I 处理）</strong><ol style="margin:3px 0 8px 18px;"><li>在离心管中分装 <strong>9 µL 1.1× DNase I Reaction Buffer</strong>（44 mM Tris-HCl pH 8.0 + 2.75 mM MgSO₄ + 1.1 mM CaCl₂）。</li><li>加入 <strong>1 µL DNase I 酶液</strong>（注意酶原液勿离 -20°C 过久升温）。</li><li>用待清洗 Neon 枪头吸取上述反应液，<strong>室温孵育 15–20 min</strong>。</li><li>用 <strong>DNase I Stop Solution（50 mM EDTA in ddH₂O）</strong> 冲洗枪头 1 次终止反应。</li></ol><strong>2. 清洗、登记与风干保存</strong><ol style="margin:3px 0 8px 18px;"><li>用 <strong>ddH₂O 冲洗 3 次</strong>，再用 <strong>70% 乙醇冲洗 3 次</strong>。</li><li>反复空打移液器柱塞 <strong>10–15 次</strong> 吹干内部残液。</li><li>退入专用「Used Neon® Tips Box」：盒盖标注所用细胞系、DNA/RNA/蛋白、操作者姓名缩写及是否经 DNase 清洗；按<strong>行号记录复用次数</strong>，每列仅放 1 根枪头。</li><li>在生物安全柜/超净台内<strong>开盖风干 10 min</strong>。</li><li>乙醇清洗后务必<strong>静置 ≥ 12 h</strong> 确保残余乙醇完全挥发；再次使用前可先用无菌 ddH₂O 润洗 1 次。</li></ol><div style="margin-top:6px;font-size:11.5px;color:var(--text-sub);">原始参考文献：<a href="https://wiki.phagocytes.ca/index.php/Neon%C2%AE_Transfection_System" target="_blank" rel="noopener">Heit Lab Wiki — <em>Neon® Transfection System (Cleaning and Storage of Tips)</em> ↗</a></div></div></details>
       </div>
     </div>`;
@@ -912,8 +1064,13 @@
     document.getElementById('btnProtoExport').onclick = openExportModal;
     root.querySelectorAll('[data-chk]').forEach(cb => { cb.onchange = () => { haptic('selection'); if (!state.protocol.checks) state.protocol.checks = {}; state.protocol.checks[cb.dataset.chk] = cb.checked; cb.closest('.check-item').classList.toggle('done', cb.checked); E.saveStore(store); }; });
     root.querySelectorAll('[data-timer]').forEach(b => { b.onclick = e => { e.preventDefault(); e.stopPropagation(); toggleTimer(b.dataset.timer, b.dataset.label); }; });
-    root.querySelectorAll('[data-out]').forEach(el => { el.onchange = () => { const id = el.dataset.out; if (!state.outcomes[id]) state.outcomes[id] = {}; state.outcomes[id][el.dataset.k] = el.value; E.saveStore(store); }; });
-    initExcelColResize(root.querySelector('#sec-extra .batch-excel'), 'outcomes');
+    root.querySelectorAll('[data-out]').forEach(el => { el.onchange = () => { const id = el.dataset.out, k = el.dataset.k, vStr = el.value.trim(); if (!state.outcomes[id]) state.outcomes[id] = {}; state.outcomes[id][k] = vStr; if (global.NeonAnalysis && typeof global.NeonAnalysis.syncOutcomeToGroups === 'function') global.NeonAnalysis.syncOutcomeToGroups(state, id, k, vStr); E.saveStore(store); if (k === 'r2') { const td = el.closest('td'), v = vStr !== '' && Number.isFinite(Number(vStr)) ? Number(vStr) : null; td.classList.toggle('ex-bad', v !== null && v < 0.8); td.classList.toggle('ex-ok', v !== null && v >= 0.8); } }; });
+    if (global.NeonAnalysis && typeof global.NeonAnalysis.bindColVisMenu === 'function') global.NeonAnalysis.bindColVisMenu(root, () => { haptic('selection'); renderStep4(root, true); });
+    const editS4Pr = document.getElementById('btnEditS4Primers'); if (editS4Pr) editS4Pr.onclick = () => { haptic('selection'); openReagentModal('sgrnas'); };
+    const copyS4Pr = document.getElementById('btnCopyS4Primers'); if (copyS4Pr) copyS4Pr.onclick = () => copyTableAsTsv(root.querySelector('#s4PrimersTable'), 'PCR 测序验证引物清单');
+    const copyOutBtn = document.getElementById('btnCopyOutcomes'); if (copyOutBtn) copyOutBtn.onclick = () => copyTableAsTsv(root.querySelector('#s4OutcomesDrawer .batch-excel'), '实验结果回填表');
+    initExcelColResize(root.querySelector('#s4OutcomesDrawer .batch-excel'), 'outcomes');
+    attachCaptionCopyButtons(root);
     const tlAdd = document.getElementById('btnTlAdd'); if (tlAdd) tlAdd.onclick = () => openTimelineItemModal(-1);
     const tlRst = document.getElementById('btnTlReset'); if (tlRst) tlRst.onclick = () => { pushUndo(); state.protocol.timelineCustom = false; state.protocol.customTimeline = []; persist(true); showToast('已按当前参数重置时间线', true); };
     root.querySelectorAll('[data-tlmv]').forEach(b => { b.onclick = () => { pushUndo(); ensureCustomTimeline(); const arr = state.protocol.customTimeline, i = Number(b.dataset.i), j = i + Number(b.dataset.tlmv); if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; persist(true); }; });
@@ -1025,28 +1182,60 @@
     mb.querySelectorAll('[data-pdel]').forEach(b => { b.onclick = () => { if (store.projects.length <= 1) return; haptic('warn'); pushUndo(); store.projects = store.projects.filter(x => x.id !== b.dataset.pdel); if (store.activeProjectId === b.dataset.pdel) store.activeProjectId = store.projects[0].id; persist(true); openProjectModal(); }; });
   }
 
+  function notifyExport(res, fallbackMsg) {
+    if (res && res.savedToDir) showToast(`已保存 ${res.name || '文件'} 至目录「${res.savedToDir}」`);
+    else if (fallbackMsg) showToast(fallbackMsg);
+  }
+
   function openDataModal() {
-    openModal('数据导入与本地备份', `<p style="font-size:13px;color:var(--text-sub);margin-top:0;">所有自定义细胞库、试剂库（含序列/引物）、操作者姓名与实验方案均保存在当前浏览器本地。更换设备或清理缓存前请导出 <code>.json</code>。</p>
+    const stats = typeof E.getStorageStats === 'function' ? E.getStorageStats(store) : null;
+    const curIceInfo = typeof E.countIceDetailsInProject === 'function' ? E.countIceDetailsInProject(state) : { sampleCount: 0, approxBytes: 0 };
+    const curIceCnt = curIceInfo.sampleCount || 0;
+    const lsKb = stats ? (stats.lsBytes / 1024).toFixed(1) : '—';
+    const idbKb = stats ? (stats.idbBytes / 1024).toFixed(1) : '—';
+    const lsPct = stats ? Math.min(100, Math.round((stats.lsBytes / (5 * 1024 * 1024)) * 100)) : 0;
+    const storageHtml = stats ? `<div class="metric-tile" style="margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:6px;">
+        <strong>本地混合存储占用</strong>
+        <span class="mono" style="color:var(--text-sub);">方案配置 ${lsKb} KB (localStorage) · ICE 图谱 ${idbKb} KB (${stats.totalDetailSamples} 样本, IndexedDB)</span>
+      </div>
+      <div class="storage-bar-track"><div class="storage-bar-fill" style="width:${Math.max(2, lsPct)}%;"></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:11.5px;color:var(--text-muted);">ICE 详情图谱已自动转存至 IndexedDB（无 5 MB 上限），不影响方案保存。</span>
+        ${curIceCnt > 0 ? `<button class="btn btn-sm" id="btnClearProjIce" style="color:#dc2626;border-color:#fecaca;">🧹 清理当前方案 ICE 图谱 (${curIceCnt})</button>` : ''}
+      </div>
+    </div>` : '';
+    openModal('数据导入与本地备份', `<p style="font-size:13px;color:var(--text-sub);margin-top:0;">所有自定义细胞库、试剂库（含序列/引物）、操作者姓名、实验方案及 ICE 详情图谱均保存在当前浏览器本地。更换设备或清理缓存前请导出 <code>.json</code>。</p>
+      ${storageHtml}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         <button class="btn btn-primary btn-sm" id="btnExpAllJson">导出全部备份 (.json)</button>
         <button class="btn btn-secondary btn-sm" id="btnExpProjJson">仅导出当前方案 (.json)</button>
         <button class="btn btn-sm" id="btnImpJson">从 .json 文件导入还原</button>
       </div>`, `<button class="btn" onclick="NeonApp.closeModal()">关闭</button>`);
-    document.getElementById('btnExpAllJson').onclick = () => { X.downloadAllStoreJson(store); showToast('已导出全部备份 JSON'); };
-    document.getElementById('btnExpProjJson').onclick = () => { X.downloadProjectJson(store, state); showToast('已导出当前方案 JSON'); };
+    document.getElementById('btnExpAllJson').onclick = () => Promise.resolve(X.downloadAllStoreJson(store)).then(res => notifyExport(res, '已导出全部备份 JSON（含 ICE 详情）'));
+    document.getElementById('btnExpProjJson').onclick = () => Promise.resolve(X.downloadProjectJson(store, state, { includeIceDetails: true })).then(res => notifyExport(res, '已导出当前方案 JSON（含 ICE 详情）'));
     document.getElementById('btnImpJson').onclick = () => document.getElementById('jsonFileInput').click();
+    const btnClearIce = document.getElementById('btnClearProjIce');
+    if (btnClearIce) btnClearIce.onclick = async () => {
+      if (!confirm(`确定清空当前方案中已存档的 ${curIceCnt} 条 ICE 4-Tab 详情图谱吗？（表格中的 Indel% / KI% / R² 数值将保留）`)) return;
+      await E.clearProjectIceDetails(store, state.id);
+      renderAll();
+      openDataModal();
+      showToast('已清理当前方案的 ICE 详情图谱缓存');
+    };
   }// ==================== CELL & REAGENT LIBRARIES ====================
   function openCellModal(addNow = false) {
     if (addNow) { pushUndo(); store.cells.push({ id: E.uid('cell'), name: `自定义细胞-${store.cells.length + 1}`, cellsPer10uL: 15, voltage: 1400, width: 20, pulses: 2, presetCode: 'Custom', initConcM: 1.0, source: '自定义', note: '' }); }
     const q = (cellSearchTerm || '').trim().toLowerCase();
     const list = store.cells.map((c, i) => ({ c, i })).filter(({ c }) => !q || `${c.name} ${c.presetCode || ''} ${c.source || ''} ${c.note || ''}`.toLowerCase().includes(q));
     openModal(`细胞库管理（共 ${store.cells.length} 种）`,
-      `<div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px;"><input class="search-input" id="cellLibSearch" value="${esc(cellSearchTerm)}" placeholder="🔍 搜细胞系 / 来源..." /><div style="display:flex;gap:6px;"><button class="btn btn-xs" id="btnResetCells">恢复默认 24 种</button><button class="btn btn-primary btn-xs" id="btnAddCellRow">＋ 新增</button></div></div>
+      `<div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px;"><input class="search-input" id="cellLibSearch" value="${esc(cellSearchTerm)}" placeholder="🔍 搜细胞系 / 来源..." /><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-xs" id="btnCopyCellTable" title="复制细胞库表格，可直接粘贴到 Excel / Notion">📋 复制表格</button><button class="btn btn-xs" id="btnResetCells">恢复默认 24 种</button><button class="btn btn-primary btn-xs" id="btnAddCellRow">＋ 新增</button></div></div>
       <div class="table-wrap"><table><thead><tr><th>名称</th><th>V</th><th>ms</th><th>p</th><th>×10⁴</th><th>默认浓度(M)</th><th>来源/备注</th><th></th></tr></thead><tbody>
       ${list.map(({ c, i }) => `<tr><td><input class="table-input table-input-text" style="width:124px;" data-ci="${i}" data-k="name" value="${esc(c.name)}" /></td><td><input type="number" class="table-input" style="width:52px;" data-ci="${i}" data-k="voltage" value="${c.voltage}" /></td><td><input type="number" class="table-input" style="width:44px;" data-ci="${i}" data-k="width" value="${c.width}" /></td><td><input type="number" class="table-input" style="width:38px;" data-ci="${i}" data-k="pulses" value="${c.pulses}" /></td><td><input type="number" class="table-input" style="width:48px;" data-ci="${i}" data-k="cellsPer10uL" value="${c.cellsPer10uL}" /></td><td><input type="number" step="0.1" class="table-input" style="width:52px;" data-ci="${i}" data-k="initConcM" value="${c.initConcM || 1}" /></td><td><input class="table-input table-input-text" style="width:130px;" data-ci="${i}" data-k="note" value="${esc(c.note || c.source || '')}" /></td><td>${store.cells.length > 1 ? `<button class="row-del-btn" data-cdel="${i}">×</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>`, `<button class="btn btn-primary" onclick="NeonApp.closeModal()">完成</button>`);
     const mb = document.getElementById('modalBody'), cs = document.getElementById('cellLibSearch');
     cs.oninput = e => { cellSearchTerm = e.target.value; openCellModal(false); const x = document.getElementById('cellLibSearch'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } };
+    const copyCellBtn = document.getElementById('btnCopyCellTable'); if (copyCellBtn) copyCellBtn.onclick = () => copyTableAsTsv(mb.querySelector('table'), '细胞库');
     document.getElementById('btnAddCellRow').onclick = () => { openCellModal(true); persist(true); };
     document.getElementById('btnResetCells').onclick = () => { pushUndo(); store.cells = JSON.parse(JSON.stringify(E.OFFICIAL_CELL_PRESETS)); repairReferences(); persist(true); openCellModal(false); showToast('已恢复默认 24 种细胞', true); };
     mb.querySelectorAll('[data-ci]').forEach(el => { el.onchange = () => { const c = store.cells[Number(el.dataset.ci)]; if (!c) return; pushUndo(); c[el.dataset.k] = el.type === 'number' ? Number(el.value) : el.value; persist(true); }; });
@@ -1070,7 +1259,7 @@
     const head = tab === 'cas9'
       ? `<th style="width:180px;">名称</th><th style="width:90px;">公司</th><th style="width:108px;">货号</th><th style="width:96px;" title="当前单位：${cas9Um ? 'µM（自动同步 mg/mL）' : 'mg/mL（自动同步 µM）'}">${cas9Um ? '浓度(µM)' : '浓度(mg/mL)'}</th><th style="width:92px;" title="Cas9 蛋白分子量 (kDa)，默认 IDT 161.3 kDa">分子量(kDa)</th><th style="width:76px;" title="储存液甘油占比 (%)，用于体系甘油安全预警">甘油(%)</th>${stockHead}<th style="width:32px;"></th>`
       : tab === 'sgrnas'
-      ? `<th style="width:120px;">名称</th><th style="width:88px;">靶基因</th><th style="width:124px;" title="加多少 µL 无酶水可将干粉溶解至 100 µM 母液">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:92px;" title="按合成全长 (nt) 换算的 100 µM 对应 ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:190px;" title="5'→3' 靶向 Spacer 序列（通常 20 nt）">5'→3' 靶向序列</th><th style="width:70px;" title="实际化学合成的 sgRNA 全长 (nt)，默认 100 nt，不影响 20 nt 靶向序列">全长(nt)</th><th style="width:155px;" title="测序验证正向引物 (5'→3')">F引物 (5'→3')</th><th style="width:155px;" title="测序验证反向引物 (5'→3')">R引物 (5'→3')</th><th style="width:68px;" title="PCR 扩增产物预期大小 (bp)">产物(bp)</th>${stockHead}<th style="width:32px;"></th>`
+      ? `<th style="width:118px;">名称</th><th style="width:82px;">靶基因</th><th style="width:118px;" title="加多少 µL 无酶水可将干粉溶解至 100 µM 母液">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:92px;" title="按合成全长 (nt) 换算的 100 µM 对应 ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:185px;" title="5'→3' 靶向 Spacer 序列（通常 20 nt）">5'→3' 靶向序列</th><th style="width:66px;" title="实际化学合成的 sgRNA 全长 (nt)，默认 100 nt，不影响 20 nt 靶向序列">全长(nt)</th><th style="width:66px;" title="PCR 测序扩增段标记（如 A / B）；同段 sgRNA 自动联动同步 F/R 引物与产物大小，并全局同步至步骤 4 和步骤 5">扩增段</th><th style="width:92px;" title="正向测序引物名称（如 P1-F）">F引物名</th><th style="width:150px;" title="测序验证正向引物 (5'→3')">F引物 (5'→3')</th><th style="width:92px;" title="反向测序引物名称（如 P1-R）">R引物名</th><th style="width:150px;" title="测序验证反向引物 (5'→3')">R引物 (5'→3')</th><th style="width:68px;" title="PCR 扩增产物预期大小 (bp)">产物(bp)</th>${stockHead}<th style="width:32px;"></th>`
       : `<th style="width:136px;">名称</th><th style="width:78px;">类型</th><th style="width:88px;">靶基因</th><th style="width:126px;" title="ssODN 填 100µM 加水量 (µL)；dsDNA 填 总干粉(ng) / 母液(ng/µL)">溶100µM加水(µL)</th>${oligoNg ? '<th style="width:96px;" title="ssODN 按 5\'→3\' 序列精确分子量换算的 100µM ng/µL">100µM≈ng/µL</th>' : ''}<th style="width:280px;" title="5'→3' Donor 序列（粘贴后自动统计长度并用于精确换算）">5'→3' 序列</th><th style="width:76px;" title="单链 ssODN 为 nt，双链 dsDNA 为 bp；填序列自动计算，也可手改">长度(nt/bp)</th>${stockHead}<th style="width:32px;"></th>`;
     const findReagentRefs = (category, rid) => store.projects.filter(p => (p.samples || []).some(s => category === 'cas9' ? s.cas9Id === rid : category === 'sgrnas' ? s.sgrnaId === rid : (s.editType === 'KI' && s.donorId === rid)));
     const rows = filtered.map(({ it, i }) => {
@@ -1086,7 +1275,7 @@
       }
       if (tab === 'sgrnas') {
         const sLen = it.synthLen || 100, ngCell = oligoNg ? `<td class="ex-calc-cell"><div class="ex-readonly">≈ ${E.oligoUmToNgUl(100, E.calcSgRnaMwKda(sLen))}</div></td>` : '';
-        return `<tr><td><input class="ex-in" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" placeholder="基因" /></td><td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" /></td>${ngCell}<td><input class="ex-in ex-mono" data-ri="${i}" data-k="seq" value="${esc(it.seq || '')}" title="${esc(it.seq || '')}" placeholder="5'→3' 20nt Spacer" /></td><td><input type="number" min="20" max="300" class="ex-in ex-num" data-ri="${i}" data-k="synthLen" value="${sLen}" title="合成全长 (${sLen} nt)" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerF" value="${esc(it.primerF || '')}" title="${esc(it.primerF || '')}" placeholder="5'→3' F" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerR" value="${esc(it.primerR || '')}" title="${esc(it.primerR || '')}" placeholder="5'→3' R" /></td><td><input type="number" class="ex-in ex-num" data-ri="${i}" data-k="ampliconBp" value="${esc(it.ampliconBp || '')}" placeholder="bp" /></td>${renderStockCells(it, i)}${delTd}</tr>`;
+        return `<tr><td><input class="ex-in" data-ri="${i}" data-k="name" value="${esc(it.name)}" /></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="targetGene" value="${esc(it.targetGene || '')}" placeholder="基因" /></td><td><input type="number" step="0.1" class="ex-in ex-num" data-ri="${i}" data-k="volFor100uM" value="${it.volFor100uM}" /></td>${ngCell}<td><input class="ex-in ex-mono" data-ri="${i}" data-k="seq" value="${esc(it.seq || '')}" title="${esc(it.seq || '')}" placeholder="5'→3' 20nt Spacer" /></td><td><input type="number" min="20" max="300" class="ex-in ex-num" data-ri="${i}" data-k="synthLen" value="${sLen}" title="合成全长 (${sLen} nt)" /></td><td><input class="ex-in ex-num" data-ri="${i}" data-k="ampliconTag" value="${esc(it.ampliconTag || '')}" placeholder="A / B" title="扩增段标记，如 A、B（同段自动同步引物）" /></td><td><input class="ex-in" data-ri="${i}" data-k="primerFName" value="${esc(it.primerFName || '')}" title="${esc(it.primerFName || '')}" placeholder="P1-F" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerF" value="${esc(it.primerF || '')}" title="${esc(it.primerF || '')}" placeholder="5'→3' F" /></td><td><input class="ex-in" data-ri="${i}" data-k="primerRName" value="${esc(it.primerRName || '')}" title="${esc(it.primerRName || '')}" placeholder="P1-R" /></td><td><input class="ex-in ex-mono" data-ri="${i}" data-k="primerR" value="${esc(it.primerR || '')}" title="${esc(it.primerR || '')}" placeholder="5'→3' R" /></td><td><input type="number" class="ex-in ex-num" data-ri="${i}" data-k="ampliconBp" value="${esc(it.ampliconBp || '')}" placeholder="bp" /></td>${renderStockCells(it, i)}${delTd}</tr>`;
       }
       const isDs = it.type === 'dsDNA', dnMw = !isDs ? E.calcSsDnaMwKda(it.seq, it.seqLen) : 0;
       const dissCell = isDs
@@ -1100,9 +1289,10 @@
     const unitHint = (tab === 'sgrnas' && oligoNg) ? '<div class="muted-num" style="margin-top:6px;">提示：sgRNA 的 ng/µL 默认按合成全长 <strong>100 nt</strong>（约 32.4 kDa）换算，可在「全长(nt)」列修改；底层 RNP 配液比例不变。</div>' : ((tab === 'donors' && oligoNg) ? '<div class="muted-num" style="margin-top:6px;">提示：ssODN 粘贴 5\'→3\' 序列后自动按精确碱基分子量换算 ng/µL（未填序列时也可直接填 nt 长度估算）。</div>' : '');
     const footHtml = `${inv ? '<button class="btn btn-secondary" id="btnLibDeduct">确认扣减本次库存</button>' : ''}<button class="btn btn-primary" onclick="NeonApp.closeModal()">完成</button>`;
     openModal('共享试剂库（sgRNA / Donor / Cas9）',
-      `<div class="reag-toolbar"><div class="tab-pills">${[['sgrnas', 'sgRNA'], ['donors', 'Donor'], ['cas9', 'Cas9']].map(([k, l]) => `<button class="tab-pill${tab === k ? ' active' : ''}" data-rtab="${k}">${l} (${store.reagents[k].length})</button>`).join('')}</div><div class="reag-toolbar-right">${unitSeg}<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkTrackInv" ${inv ? 'checked' : ''} /> 启用余量校验</label><input class="search-input" id="libSearch" value="${esc(libSearchTerm)}" placeholder="🔍 搜名称/基因/序列..." /><button class="btn btn-primary btn-xs" id="btnAddReag">＋ 新增</button></div></div>
+      `<div class="reag-toolbar"><div class="tab-pills">${[['sgrnas', 'sgRNA'], ['donors', 'Donor'], ['cas9', 'Cas9']].map(([k, l]) => `<button class="tab-pill${tab === k ? ' active' : ''}" data-rtab="${k}">${l} (${store.reagents[k].length})</button>`).join('')}</div><div class="reag-toolbar-right">${unitSeg}<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkTrackInv" ${inv ? 'checked' : ''} /> 启用余量校验</label><input class="search-input" id="libSearch" value="${esc(libSearchTerm)}" placeholder="🔍 搜名称/基因/序列..." /><button class="btn btn-xs" id="btnCopyReagTable" title="复制当前试剂库表格，可直接粘贴到 Excel / Notion">📋 复制表格</button><button class="btn btn-primary btn-xs" id="btnAddReag">＋ 新增</button></div></div>
       <div class="table-wrap"><table class="batch-excel sticky-first"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>${unitHint}`, footHtml, 'reagent', (tab === 'cas9' && !inv) ? 'compact' : 'wide');
     const mb = document.getElementById('modalBody');
+    const copyReagBtn = document.getElementById('btnCopyReagTable'); if (copyReagBtn) copyReagBtn.onclick = () => copyTableAsTsv(mb.querySelector('.batch-excel'), tab === 'sgrnas' ? 'sgRNA 试剂库' : tab === 'donors' ? 'Donor 试剂库' : 'Cas9 试剂库');
     mb.querySelectorAll('[data-rtab]').forEach(b => { b.onclick = () => { haptic('selection'); openReagentModal(b.dataset.rtab); }; });
     mb.querySelectorAll('[data-useg] button').forEach(b => { b.onclick = () => { const k = b.closest('[data-useg]').dataset.useg, v = b.dataset.uval; if (store.unitPrefs[k] === v) return; haptic('selection'); store.unitPrefs[k] = v; E.saveStore(store); renderAll(); openReagentModal(tab); if (k === 'oligo' && v === 'ng') showToast(tab === 'sgrnas' ? 'sgRNA 默认按 100 nt 换算，可在全长列调整' : 'ssODN 填序列后自动精确换算 ng/µL'); }; });
     mb.querySelectorAll('.batch-excel th[title]').forEach(th => { th.onclick = () => { if (th.closest('table')?._justResized) return; haptic('selection'); showToast(`【${th.textContent.trim()}】${th.getAttribute('title')}`); }; });
@@ -1113,7 +1303,7 @@
     document.getElementById('btnAddReag').onclick = () => {
       haptic('light'); pushUndo();
       if (tab === 'cas9') store.reagents.cas9.push({ id: E.uid('cas9'), name: `Cas9-${list.length + 1}`, company: '', catalogNo: '', concMgMl: 10, mwKda: 161.3, glycerolPct: 50, remainingUl: '' });
-      else if (tab === 'sgrnas') store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${list.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' });
+      else if (tab === 'sgrnas') store.reagents.sgrnas.push({ id: E.uid('sg'), name: `sgRNA-${list.length + 1}`, volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', ampliconTag: '', primerFName: '', primerF: '', primerRName: '', primerR: '', ampliconBp: '' });
       else store.reagents.donors.push({ id: E.uid('dn'), name: `Donor-${list.length + 1}`, type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' });
       persist(true); openReagentModal(tab);
     };
@@ -1122,11 +1312,36 @@
     mb.querySelectorAll('[data-ri]').forEach(el => {
       el.onchange = () => {
         const it = list[Number(el.dataset.ri)]; if (!it) return;
+        const k = el.dataset.k;
+        const primerKeys = ['primerFName', 'primerF', 'primerRName', 'primerR', 'ampliconBp'];
         pushUndo();
-        it[el.dataset.k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
-        if (tab === 'donors' && el.dataset.k === 'seq') { const ln = E.cleanSeqLen(el.value); it.seqLen = ln > 0 ? ln : ''; }
+        let syncedCount = 0;
+        if (tab === 'sgrnas' && k === 'ampliconTag') {
+          const tag = String(el.value || '').trim().toUpperCase();
+          it.ampliconTag = tag;
+          if (tag) {
+            const peer = list.find(x => x !== it && String(x.ampliconTag || '').trim().toUpperCase() === tag && primerKeys.some(pk => String(x[pk] || '').trim()));
+            if (peer) {
+              primerKeys.forEach(pk => {
+                if (!String(it[pk] || '').trim() && String(peer[pk] || '').trim()) { it[pk] = peer[pk]; syncedCount++; }
+              });
+            }
+          }
+        } else {
+          it[k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+          if (tab === 'donors' && k === 'seq') { const ln = E.cleanSeqLen(el.value); it.seqLen = ln > 0 ? ln : ''; }
+          if (tab === 'sgrnas' && primerKeys.includes(k)) {
+            const tag = String(it.ampliconTag || '').trim().toUpperCase();
+            if (tag) {
+              list.forEach(x => {
+                if (x !== it && String(x.ampliconTag || '').trim().toUpperCase() === tag) { x[k] = it[k]; syncedCount++; }
+              });
+            }
+          }
+        }
         persist(true);
-        if (['type', 'remainingUl', 'volFor100uM', 'synthLen', 'seq', 'seqLen', 'mwKda', 'concMgMl', 'stockNgUl'].includes(el.dataset.k)) openReagentModal(tab);
+        if (syncedCount > 0) showToast(k === 'ampliconTag' ? `已自动带入 ${it.ampliconTag} 段引物信息` : `已同步更新同 ${it.ampliconTag} 段其余 ${syncedCount} 条 sgRNA 引物`);
+        if (['type', 'remainingUl', 'volFor100uM', 'synthLen', 'seq', 'seqLen', 'mwKda', 'concMgMl', 'stockNgUl', 'ampliconTag'].includes(k) || syncedCount > 0) openReagentModal(tab);
       };
     });
     mb.querySelectorAll('[data-rdel]').forEach(b => {
@@ -1152,27 +1367,70 @@
     });
   }// ==================== EXPORT, FEEDBACK, CHANGELOG & INIT ====================
   function openExportModal() {
+    const canPickDir = typeof X.supportsDirPicker === 'function' && X.supportsDirPicker();
+    const dirName = typeof X.getArchiveDirName === 'function' ? X.getArchiveDirName() : '';
+    const iceCnt = (typeof E.countIceDetailsInProject === 'function' ? E.countIceDetailsInProject(state).sampleCount : 0) || 0;
+    const dirBarHtml = canPickDir
+      ? `<div class="export-dir-bar">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <span>📂</span>
+            <span style="font-size:12.5px;">归档保存目录：<strong>${esc(dirName || '浏览器默认下载文件夹')}</strong></span>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button class="btn btn-sm" id="xPickDir">${dirName ? '更换目录' : '选择本地归档文件夹'}</button>
+            ${dirName ? '<button class="btn btn-sm" id="xClearDir">恢复默认下载</button>' : ''}
+          </div>
+        </div>`
+      : `<div class="export-dir-bar" style="font-size:12px;color:var(--text-sub);">📂 当前浏览器不支持目录直写，文件将保存至默认下载文件夹（Chrome / Edge 支持指定项目归档目录）。</div>`;
     openModal('导出 / 打印中心',
-      `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
-        <div class="metric-tile"><div style="font-weight:700;margin-bottom:6px;">打印 / PDF</div><div style="display:flex;flex-direction:column;gap:6px;"><button class="btn btn-primary btn-sm" id="xFullPdf">完整操作单 (A4 打印 / PDF)</button><button class="btn btn-secondary btn-sm" id="xKeyPrint">单页关键参数汇总表 (打印/PDF)</button></div></div>
+      `${dirBarHtml}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+        <div class="metric-tile"><div style="font-weight:700;margin-bottom:6px;">打印 / 报告</div><div style="display:flex;flex-direction:column;gap:6px;"><button class="btn btn-primary btn-sm" id="xFullPdf">完整操作单 (A4 打印 / PDF)</button><button class="btn btn-secondary btn-sm" id="xKeyPrint">单页关键参数汇总表 (打印/PDF)</button><button class="btn btn-sm" id="xIceHtml">📄 导出 ICE 交互报告 (.html)${iceCnt > 0 ? ` (${iceCnt})` : ''}</button></div></div>
         <div class="metric-tile"><div style="font-weight:700;margin-bottom:6px;">表格与文本</div><div style="display:flex;flex-direction:column;gap:6px;"><button class="btn btn-sm" id="xCopyKey">复制关键参数表 (贴 Excel/Notion)</button><button class="btn btn-sm" id="xKeyCsv">下载关键参数 CSV</button><button class="btn btn-sm" id="xFullCsv">下载完整配方 CSV</button><button class="btn btn-sm" id="xMd">下载 Markdown (.md)</button></div></div>
-        <div class="metric-tile"><div style="font-weight:700;margin-bottom:6px;">孔板图与备份</div><div style="display:flex;flex-direction:column;gap:6px;"><button class="btn btn-sm" id="xSvg">下载孔板矢量图 (.svg)</button><button class="btn btn-sm" id="xPng">下载孔板高清图 (.png)</button><button class="btn btn-sm" id="xJson">导出当前方案 (.json)</button></div></div>
+        <div class="metric-tile"><div style="font-weight:700;margin-bottom:6px;">孔板图与归档</div><div style="display:flex;flex-direction:column;gap:6px;"><button class="btn btn-primary btn-sm" id="xFullZip">📦 一键导出整套实验归档 (.zip)</button><button class="btn btn-sm" id="xSvg">下载孔板矢量图 (.svg)</button><button class="btn btn-sm" id="xPng">下载孔板高清图 (.png)</button><button class="btn btn-sm" id="xJson">导出当前方案 (.json)</button></div></div>
       </div>
       <div style="margin-top:10px;display:flex;gap:12px;flex-wrap:wrap;font-size:12px;">
         <label><input type="checkbox" id="mApp" ${exportModules.appendix ? 'checked' : ''} /> Markdown 含枪头复用附录</label>
         <label><input type="checkbox" id="mSup" ${exportModules.supplies ? 'checked' : ''} /> Markdown 含物资清单</label>
+        <label><input type="checkbox" id="mJsonIce" ${exportModules.includeIceDetails !== false ? 'checked' : ''} /> JSON 含已存档 ICE 详情</label>
       </div>`, `<button class="btn" onclick="NeonApp.closeModal()">关闭</button>`);
+    const btnPick = document.getElementById('xPickDir');
+    if (btnPick) btnPick.onclick = async () => {
+      const name = await X.pickArchiveDir();
+      if (name) { openExportModal(); showToast(`已绑定归档目录「${name}」，后续导出将直接写入`); }
+    };
+    const btnClear = document.getElementById('xClearDir');
+    if (btnClear) btnClear.onclick = async () => {
+      await X.clearArchiveDir();
+      openExportModal();
+      showToast('已恢复为浏览器默认下载目录');
+    };
     document.getElementById('mApp').onchange = e => { exportModules.appendix = e.target.checked; };
     document.getElementById('mSup').onchange = e => { exportModules.supplies = e.target.checked; };
+    document.getElementById('mJsonIce').onchange = e => { exportModules.includeIceDetails = e.target.checked; };
     document.getElementById('xFullPdf').onclick = () => { closeModal(); goStep(4); window.removeEventListener('afterprint', () => {}); requestAnimationFrame(() => setTimeout(() => window.print(), 220)); };
     document.getElementById('xKeyPrint').onclick = () => { closeModal(); X.printKeySummary(state, plan, store); };
+    document.getElementById('xIceHtml').onclick = async () => {
+      if (!global.NeonIceViewer || typeof global.NeonIceViewer.buildProjectIceReportHtml !== 'function') { showToast('ICE 报告模块未就绪'); return; }
+      const html = global.NeonIceViewer.buildProjectIceReportHtml(store, state, plan, E);
+      const slug = (state.projectName || 'neon_rnp').replace(/[^\w\u4e00-\u9fa5-]+/g, '_');
+      const fname = `${slug}_ice_report.html`;
+      const res = await X.triggerDownload(fname, html, 'text/html;charset=utf-8');
+      notifyExport(res, `已导出 ICE 交互报告 ${fname}`);
+    };
+    document.getElementById('xFullZip').onclick = async () => {
+      const iceHtml = (global.NeonIceViewer && typeof global.NeonIceViewer.buildProjectIceReportHtml === 'function')
+        ? global.NeonIceViewer.buildProjectIceReportHtml(store, state, plan, E) : '';
+      const res = await X.downloadFullArchiveZip(store, state, plan, exportModules, getActiveTimeline(), iceHtml);
+      notifyExport(res, '已导出整套实验归档 (.zip)');
+    };
     document.getElementById('xCopyKey').onclick = async () => { const ok = await X.copyKeySummaryTable(state, plan); showToast(ok ? '已复制关键参数表' : '复制失败，请用 CSV'); };
-    document.getElementById('xKeyCsv').onclick = () => X.downloadKeySummaryCsv(state, plan);
-    document.getElementById('xFullCsv').onclick = () => X.downloadFullCsv(state, plan);
-    document.getElementById('xMd').onclick = () => X.downloadMarkdown(store, state, plan, exportModules, getActiveTimeline());
-    document.getElementById('xSvg').onclick = () => X.downloadPlateSvg(state, plan, store);
-    document.getElementById('xPng').onclick = () => X.downloadPlatePng(state, plan, () => showToast('已导出 2× PNG'), store);
-    document.getElementById('xJson').onclick = () => X.downloadProjectJson(store, state);
+    document.getElementById('xKeyCsv').onclick = () => Promise.resolve(X.downloadKeySummaryCsv(state, plan)).then(res => notifyExport(res, '已导出关键参数 CSV'));
+    document.getElementById('xFullCsv').onclick = () => Promise.resolve(X.downloadFullCsv(state, plan, store)).then(res => notifyExport(res, '已导出完整配方 CSV'));
+    document.getElementById('xMd').onclick = () => Promise.resolve(X.downloadMarkdown(store, state, plan, exportModules, getActiveTimeline())).then(res => notifyExport(res, '已导出 Markdown 文档'));
+    document.getElementById('xSvg').onclick = () => Promise.resolve(X.downloadPlateSvg(state, plan, store)).then(res => notifyExport(res, '已导出孔板矢量图 SVG'));
+    document.getElementById('xPng').onclick = () => X.downloadPlatePng(state, plan, res => notifyExport(res, '已导出 2× 高清孔板图 PNG'), store);
+    document.getElementById('xJson').onclick = () => Promise.resolve(X.downloadProjectJson(store, state, { includeIceDetails: exportModules.includeIceDetails !== false })).then(res => notifyExport(res, exportModules.includeIceDetails !== false ? '已导出当前方案 JSON（含 ICE 详情）' : '已导出轻量方案 JSON（不含 ICE 详情）'));
   }
 
   function openFeedbackModal() {
@@ -1247,9 +1505,185 @@
     });
   }
 
+  // Global Excel-like multi-cell drag-select (Delete/Backspace to clear, Cmd/Ctrl+C to copy) across all .batch-excel tables
+  function initGlobalExcelGridSelection() {
+    let activeTable = null;
+    let dragging = false;
+    let anchor = null;
+    let focus = null;
+
+    const getCoords = (td) => {
+      const tr = td && td.closest('tr');
+      const tbody = tr && tr.closest('tbody');
+      if (!tbody) return null;
+      const rows = Array.from(tbody.rows);
+      const r = rows.indexOf(tr);
+      const c = Array.from(tr.cells).indexOf(td);
+      return (r >= 0 && c >= 0) ? { r, c, table: tbody.closest('table.batch-excel') } : null;
+    };
+
+    const clearSelection = () => {
+      document.querySelectorAll('table.batch-excel td.ex-cell-sel').forEach(td => td.classList.remove('ex-cell-sel'));
+      activeTable = null;
+      anchor = null;
+      focus = null;
+    };
+
+    const getSelectedCells = () => {
+      if (!activeTable || !anchor || !focus) return [];
+      const tbody = activeTable.querySelector('tbody');
+      if (!tbody) return [];
+      const r1 = Math.min(anchor.r, focus.r), r2 = Math.max(anchor.r, focus.r);
+      const c1 = Math.min(anchor.c, focus.c), c2 = Math.max(anchor.c, focus.c);
+      const cells = [];
+      for (let r = r1; r <= r2; r++) {
+        const row = tbody.rows[r];
+        if (!row) continue;
+        for (let c = c1; c <= c2; c++) {
+          if (row.cells[c]) cells.push({ r, c, td: row.cells[c] });
+        }
+      }
+      return cells;
+    };
+
+    const paintSelection = () => {
+      document.querySelectorAll('table.batch-excel td.ex-cell-sel').forEach(td => td.classList.remove('ex-cell-sel'));
+      getSelectedCells().forEach(x => x.td.classList.add('ex-cell-sel'));
+    };
+
+    document.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      const td = e.target.closest && e.target.closest('table.batch-excel tbody td');
+      if (!td) {
+        if (!e.target.closest || !e.target.closest('.toast')) clearSelection();
+        return;
+      }
+      if (e.target.closest('button, a, input[type="checkbox"]')) return;
+      const pos = getCoords(td);
+      if (!pos || !pos.table) return;
+      if (e.shiftKey && activeTable === pos.table && anchor) {
+        e.preventDefault();
+        focus = { r: pos.r, c: pos.c };
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        paintSelection();
+        return;
+      }
+      activeTable = pos.table;
+      anchor = { r: pos.r, c: pos.c };
+      focus = { r: pos.r, c: pos.c };
+      dragging = true;
+      document.querySelectorAll('table.batch-excel td.ex-cell-sel').forEach(el => el.classList.remove('ex-cell-sel'));
+    });
+
+    document.addEventListener('mousemove', e => {
+      if (!dragging || !activeTable || !anchor) return;
+      const td = e.target.closest && e.target.closest('table.batch-excel tbody td');
+      if (!td) return;
+      const pos = getCoords(td);
+      if (!pos || pos.table !== activeTable) return;
+      if (pos.r !== focus.r || pos.c !== focus.c) {
+        focus = { r: pos.r, c: pos.c };
+        activeTable.classList.add('ex-dragging');
+        if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
+          document.activeElement.blur();
+        }
+        try { window.getSelection && window.getSelection().removeAllRanges(); } catch (err) {}
+        paintSelection();
+      }
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      if (activeTable) activeTable.classList.remove('ex-dragging');
+      if (anchor && focus && anchor.r === focus.r && anchor.c === focus.c) {
+        clearSelection();
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      const sel = getSelectedCells();
+      if (sel.length < 2) return;
+      const ae = document.activeElement;
+      if (ae && ['INPUT', 'TEXTAREA'].includes(ae.tagName)) return;
+
+      if (e.key === 'Escape') {
+        clearSelection();
+        return;
+      }
+
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        pushUndo();
+        let cleared = 0;
+        sel.forEach(({ td }) => {
+          const inp = td.querySelector('input:not([type="checkbox"]):not([disabled]):not([readonly])');
+          if (inp && inp.value !== '') {
+            inp.value = '';
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            cleared++;
+            return;
+          }
+          const selEl = td.querySelector('select:not([disabled])');
+          if (selEl && selEl.value !== '') {
+            const hasEmpty = Array.from(selEl.options).some(opt => opt.value === '');
+            if (hasEmpty) {
+              selEl.value = '';
+              selEl.dispatchEvent(new Event('change', { bubbles: true }));
+              cleared++;
+            }
+          }
+        });
+        if (cleared > 0) {
+          haptic('warn');
+          showToast(`已清空选中的 ${cleared} 个单元格`);
+        }
+        clearSelection();
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        const r1 = Math.min(anchor.r, focus.r), r2 = Math.max(anchor.r, focus.r);
+        const c1 = Math.min(anchor.c, focus.c), c2 = Math.max(anchor.c, focus.c);
+        const tbody = activeTable.querySelector('tbody');
+        const lines = [];
+        for (let r = r1; r <= r2; r++) {
+          const row = tbody.rows[r];
+          if (!row) continue;
+          const vals = [];
+          for (let c = c1; c <= c2; c++) {
+            const td = row.cells[c];
+            if (!td) { vals.push(''); continue; }
+            const inp = td.querySelector('input:not([type="checkbox"])');
+            const selEl = td.querySelector('select');
+            if (inp) vals.push(inp.value.trim());
+            else if (selEl) vals.push(selEl.options[selEl.selectedIndex]?.textContent?.trim() || '');
+            else vals.push(td.textContent.replace(/\s+/g, ' ').trim());
+          }
+          lines.push(vals.join('\t'));
+        }
+        const text = lines.join('\n');
+        (async () => {
+          try { await navigator.clipboard.writeText(text); } catch (err) {
+            const ta = document.createElement('textarea');
+            ta.value = text; ta.style.cssText = 'position:fixed;top:-9999px;opacity:0;';
+            document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+          }
+          haptic('success');
+          showToast(`已复制选区 (${r2 - r1 + 1} 行 × ${c2 - c1 + 1} 列)`);
+        })();
+      }
+    });
+  }
+
   global.NeonApp = { closeModal, openExportModal, openChangelogModal, openFeedbackModal };
   document.addEventListener('DOMContentLoaded', () => {
-    bindGlobalEvents(); renderAll();
+    bindGlobalEvents(); initGlobalExcelGridSelection(); renderAll();
+    if (typeof E.hydrateIceDetailsFromIdb === 'function') {
+      E.hydrateIceDetailsFromIdb(store).then(res => { if (res && (res.hydrated || res.migrated)) renderAll(); });
+    }
+    if (typeof X.initArchiveDir === 'function') X.initArchiveDir();
     try { if (localStorage.getItem(SEEN_VER_KEY) !== APP_VERSION) { localStorage.setItem(SEEN_VER_KEY, APP_VERSION); openChangelogModal(); } } catch (e) {}
   });
 })(window);

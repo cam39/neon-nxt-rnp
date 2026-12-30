@@ -105,7 +105,7 @@
   function createDefaultReagents() {
     return {
       cas9: [{ id: 'cas9_1', name: 'Cas9', company: 'IDT', catalogNo: '1081060', concMgMl: 10, mwKda: 161.3, glycerolPct: 50, remainingUl: '' }],
-      sgrnas: [{ id: 'sg_1', name: 'sgRNA-1', volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '' }],
+      sgrnas: [{ id: 'sg_1', name: 'sgRNA-1', volFor100uM: 7.5, altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', ampliconTag: '', primerFName: '', primerF: '', primerRName: '', primerR: '', ampliconBp: '' }],
       donors: [{ id: 'dn_1', name: 'Donor-1', type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '' }]
     };
   }
@@ -139,14 +139,17 @@
       samples: [makeSample({ id: 'smp_1', label: `${c0.name} #1`, editType: 'KO', cas9Id: r.cas9[0]?.id, sgrnaId: r.sgrnas[0]?.id, donorId: r.donors[0]?.id }, c0, 3)],
       runOrderIds: [], sublineConcs: {},
       plate: { format: 12, wellVol_uL: 1000, plateCount: 1, plateNames: ['板 1'], colorBy: 'combo', includeUntreated: true, syncWithOrder: true, fillDir: 'row', printFormulaMode: true, assignments: {}, customLayout: false },
-      protocol: { checks: {}, customNotes: {}, customTimeline: [], timelineCustom: false }, outcomes: {}, lastDeductedAt: '', usageHistory: []
+      protocol: { checks: {}, customNotes: {}, customTimeline: [], timelineCustom: false },
+      outcomes: {},
+      analysis: { defaultCtrlFile: '', fileMap: {}, groupData: {}, groupOutcomes: {}, groupDetails: {}, activeGroup: '', matchMode: 'smart', autoTrimDonor: true, donorTrim5: 0, donorTrim3: 0 },
+      lastDeductedAt: '', usageHistory: []
     };
   }
 
   function normalizeReagents(raw) {
     const def = createDefaultReagents(), r = { ...def, ...(raw || {}) };
     r.cas9 = (r.cas9 || def.cas9).map(c => ({ company: 'IDT', catalogNo: '', remainingUl: '', ...c }));
-    r.sgrnas = (r.sgrnas || def.sgrnas).map(g => ({ altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', primerF: '', primerR: '', ampliconBp: '', ...g }));
+    r.sgrnas = (r.sgrnas || def.sgrnas).map(g => ({ altTarget_uM: 44, useStockMode: '100', synthLen: 100, remainingUl: '', targetGene: '', seq: '', ampliconTag: '', primerFName: '', primerF: '', primerRName: '', primerR: '', ampliconBp: '', ...g }));
     r.donors = (r.donors || def.donors).map(d => {
       const m = { type: 'ssODN', volFor100uM: 9.0, altTarget_uM: 72, useStockMode: '100', dsTotalNg: 1000, stockNgUl: 1000, dsTargetNg10: 500, seqLen: '', remainingUl: '', targetGene: '', seq: '', ...d };
       if ((m.seqLen === '' || m.seqLen == null) && m.seq) { const ln = cleanSeqLen(m.seq); if (ln > 0) m.seqLen = ln; }
@@ -167,6 +170,7 @@
       plate: { ...def.plate, ...(raw?.plate || {}) },
       protocol: { ...def.protocol, ...(raw?.protocol || {}) },
       outcomes: { ...(raw?.outcomes || {}) },
+      analysis: { ...def.analysis, ...(raw?.analysis || {}), fileMap: { ...(raw?.analysis?.fileMap || {}) }, groupData: { ...(raw?.analysis?.groupData || {}) }, groupOutcomes: { ...(raw?.analysis?.groupOutcomes || {}) }, groupDetails: { ...(raw?.analysis?.groupDetails || {}) } },
       sublineConcs: { ...(raw?.sublineConcs || {}) },
       runOrderIds: Array.isArray(raw?.runOrderIds) ? raw.runOrderIds : []
     };
@@ -190,16 +194,151 @@
           const projects = parsed.projects.map(p => normalizeProject(p, cells, reagents));
           const activeProjectId = projects.some(x => x.id === parsed.activeProjectId) ? parsed.activeProjectId : projects[0].id;
           const unitPrefs = { cas9: parsed.unitPrefs?.cas9 === 'uM' ? 'uM' : 'mg', oligo: parsed.unitPrefs?.oligo === 'ng' ? 'ng' : 'uM' };
-          return { version: 42, theme: parsed.theme || 'light', operatorName: typeof parsed.operatorName === 'string' ? parsed.operatorName : '', unitPrefs, activeProjectId, cells, reagents, projects };
+          return { version: 44, theme: parsed.theme || 'light', operatorName: typeof parsed.operatorName === 'string' ? parsed.operatorName : '', unitPrefs, activeProjectId, cells, reagents, projects };
         }
       }
     } catch (e) {}
     const cells = JSON.parse(JSON.stringify(OFFICIAL_CELL_PRESETS)), reagents = createDefaultReagents();
     const first = createDefaultProject('THP-1 RNP 电转方案', cells, reagents);
-    return { version: 42, theme: 'light', operatorName: '', unitPrefs: { cas9: 'mg', oligo: 'uM' }, activeProjectId: first.id, cells, reagents, projects: [first] };
+    return { version: 44, theme: 'light', operatorName: '', unitPrefs: { cas9: 'mg', oligo: 'uM' }, activeProjectId: first.id, cells, reagents, projects: [first] };
   }
 
-  function saveStore(store) { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
+  // ==================== HYBRID STORAGE: localStorage (lightweight) + IndexedDB (heavy ICE 4-Tab & dir handles) ====================
+  const IDB_NAME = 'neon_nxt_rnp_idb_v1';
+  const IDB_VER = 1;
+  let _idbPromise = null;
+
+  function openIdb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (_idbPromise) return _idbPromise;
+    _idbPromise = new Promise(resolve => {
+      try {
+        const req = indexedDB.open(IDB_NAME, IDB_VER);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('ice_details')) db.createObjectStore('ice_details');
+          if (!db.objectStoreNames.contains('handles')) db.createObjectStore('handles');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+    return _idbPromise;
+  }
+
+  async function idbGet(storeName, key) {
+    const db = await openIdb(); if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  async function idbPut(storeName, key, val) {
+    const db = await openIdb(); if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(val, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  async function idbDelete(storeName, key) {
+    const db = await openIdb(); if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  function hasNonEmptyGroupDetails(gd) {
+    if (!gd || typeof gd !== 'object') return false;
+    return Object.values(gd).some(grp => grp && typeof grp === 'object' && Object.keys(grp).length > 0);
+  }
+
+  function countIceDetailsInProject(project) {
+    const gd = project?.analysis?.groupDetails;
+    if (!hasNonEmptyGroupDetails(gd)) return { sampleCount: 0, approxBytes: 0 };
+    const seen = new Set();
+    Object.values(gd).forEach(grp => {
+      if (grp && typeof grp === 'object') Object.keys(grp).forEach(id => { if (grp[id]) seen.add(id); });
+    });
+    let approxBytes = 0;
+    try { approxBytes = new Blob([JSON.stringify(gd)]).size; } catch (e) { approxBytes = JSON.stringify(gd).length; }
+    return { sampleCount: seen.size, approxBytes };
+  }
+
+  function getStorageStats(store) {
+    let lsBytes = 0;
+    try { const raw = localStorage.getItem(STORE_KEY) || ''; lsBytes = new Blob([raw]).size; } catch (e) {}
+    let idbBytes = 0, totalDetailSamples = 0;
+    const perProject = {};
+    (store?.projects || []).forEach(p => {
+      const c = countIceDetailsInProject(p);
+      idbBytes += c.approxBytes;
+      totalDetailSamples += c.sampleCount;
+      perProject[p.id] = c;
+    });
+    return { lsBytes, idbBytes, totalDetailSamples, perProject };
+  }
+
+  function saveStore(store) {
+    const lite = {
+      ...store,
+      version: 44,
+      projects: (store.projects || []).map(p => ({
+        ...p,
+        analysis: p.analysis ? { ...p.analysis, groupDetails: {} } : p.analysis
+      }))
+    };
+    let ok = true;
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(lite)); } catch (e) { ok = false; }
+    (store.projects || []).forEach(p => {
+      const gd = p.analysis?.groupDetails;
+      if (hasNonEmptyGroupDetails(gd)) idbPut('ice_details', p.id, gd);
+      else idbDelete('ice_details', p.id);
+    });
+    return { ok };
+  }
+
+  async function hydrateIceDetailsFromIdb(store) {
+    let hydrated = false, migrated = false;
+    for (const p of (store.projects || [])) {
+      if (!p.analysis) p.analysis = {};
+      if (hasNonEmptyGroupDetails(p.analysis.groupDetails)) {
+        await idbPut('ice_details', p.id, p.analysis.groupDetails);
+        migrated = true;
+      } else {
+        const saved = await idbGet('ice_details', p.id);
+        if (hasNonEmptyGroupDetails(saved)) {
+          p.analysis.groupDetails = saved;
+          hydrated = true;
+        }
+      }
+    }
+    if (migrated) saveStore(store);
+    return { hydrated, migrated };
+  }
+
+  async function clearProjectIceDetails(store, projectId) {
+    const p = (store.projects || []).find(x => x.id === projectId);
+    if (!p) return false;
+    if (p.analysis) p.analysis.groupDetails = {};
+    await idbDelete('ice_details', projectId);
+    saveStore(store);
+    return true;
+  }
   function getActiveProject(store) { return store.projects.find(p => p.id === store.activeProjectId) || store.projects[0]; }
 
   function computePlan(store, project) {
@@ -466,9 +605,54 @@
     };
   }
 
+  function getProjectAmpliconSummary(store, plan) {
+    const sgrnas = (store && store.reagents && store.reagents.sgrnas) || [];
+    const seen = new Set();
+    const map = new Map();
+    const rxns = (plan && plan.reactions) || [];
+    rxns.forEach(r => {
+      if (!r.sgrnaId || seen.has(r.sgrnaId)) return;
+      seen.add(r.sgrnaId);
+      const sg = findById(sgrnas, r.sgrnaId);
+      if (!sg) return;
+      const tag = String(sg.ampliconTag || '').trim().toUpperCase();
+      const key = tag || '__untagged__';
+      if (!map.has(key)) {
+        map.set(key, {
+          tag,
+          sgrnaIds: [],
+          sgrnaNames: [],
+          primerFName: '',
+          primerF: '',
+          primerRName: '',
+          primerR: '',
+          ampliconBp: '',
+          hasPrimer: false
+        });
+      }
+      const g = map.get(key);
+      g.sgrnaIds.push(sg.id);
+      g.sgrnaNames.push(sg.name);
+      if (!g.primerFName && sg.primerFName) g.primerFName = String(sg.primerFName).trim();
+      if (!g.primerF && sg.primerF) g.primerF = String(sg.primerF).trim();
+      if (!g.primerRName && sg.primerRName) g.primerRName = String(sg.primerRName).trim();
+      if (!g.primerR && sg.primerR) g.primerR = String(sg.primerR).trim();
+      if (!g.ampliconBp && sg.ampliconBp !== '' && sg.ampliconBp != null) g.ampliconBp = String(sg.ampliconBp).trim();
+      g.hasPrimer = !!(g.primerFName || g.primerF || g.primerRName || g.primerR || g.ampliconBp);
+    });
+    const list = Array.from(map.values()).filter(g => g.tag || g.hasPrimer);
+    list.sort((a, b) => {
+      if (!a.tag && b.tag) return 1;
+      if (a.tag && !b.tag) return -1;
+      return a.tag.localeCompare(b.tag);
+    });
+    return list;
+  }
+
   global.NeonEngine = {
     STORE_KEY, BUFFER_GUIDES, OFFICIAL_CELL_PRESETS, OFFICIAL_TROUBLESHOOTING, ADDITIVE_PRESETS, PLATE_FORMATS, CB_PALETTE, UNTREATED_STYLE, CONC_ANCHORS,
     round, cas9MgToUm, cas9UmToMg, cleanSeqLen, calcSsDnaMwKda, calcSgRnaMwKda, oligoUmToNgUl, getActiveOligoConc, calcReconstituteVol, calcDsReconstituteVol, buildLookupText, uid, findById,
-    createDefaultReagents, makeSample, createDefaultProject, normalizeReagents, normalizeProject, loadStore, saveStore, getActiveProject, computePlan
+    createDefaultReagents, makeSample, createDefaultProject, normalizeReagents, normalizeProject, loadStore, saveStore, getActiveProject, computePlan, getProjectAmpliconSummary,
+    idbGet, idbPut, idbDelete, hydrateIceDetailsFromIdb, countIceDetailsInProject, getStorageStats, clearProjectIceDetails
   };
 })(window);
